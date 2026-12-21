@@ -1,21 +1,14 @@
-# ==================================================
-# ASEE - Autonomous Software Engineering Engine
-# Repository ignore policy
-# ==================================================
-
-# Python bytecode and runtime
+# ASEE Python source and runtime hygiene
 __pycache__/
 *.py[cod]
 *$py.class
 .Python
 
-# Virtual environments
+# Virtual environments and packaging output
 .venv/
 venv/
 env/
 ENV/
-
-# Build and distribution output
 build/
 dist/
 *.egg-info/
@@ -23,7 +16,7 @@ dist/
 pip-wheel-metadata/
 wheels/
 
-# Test and coverage caches
+# Test and static-analysis caches
 .pytest_cache/
 .tox/
 .nox/
@@ -33,8 +26,6 @@ wheels/
 htmlcov/
 coverage.xml
 nosetests.xml
-
-# Static analysis caches
 .mypy_cache/
 .ruff_cache/
 .pyright/
@@ -43,51 +34,57 @@ nosetests.xml
 .dmypy.json
 dmypy.json
 
-# Environment files and local secrets
+# Secrets and local credentials (keep sanitized templates)
 .env
 .env.*
 !.env.example
 !.env.template
 .envrc
+.netrc
+.npmrc
+.pypirc
+.aws/
+.azure/
+.gcloud/
+.kube/
+.docker/
+.ssh/
+secrets.local/
+credentials.local/
 *.pem
+*.key
 *.p12
 *.pfx
+*.p7b
+*.p7c
 *.jks
 *.keystore
 id_rsa
 id_ed25519
-secrets.local/
-credentials.local/
+id_ecdsa
+id_dsa
 
-# ASEE local state and transient runtime output
+# ASEE local state and transient outputs
 .asee/
 runs/
 logs/
 artifacts/generated/
 evidence/runtime/
-
-# Local databases and logs
 *.sqlite3
 *.db-wal
 *.db-shm
 *.log
 
-# Temporary files and editor backups
+# Temporary/editor/system files
 *.tmp
 *.bak
 *.swp
 *.orig
 *~
-
-# Operating system noise
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# IDE-specific state
 .idea/
 
-# NOTE:
-# Keep source, tests, docs, schemas, fixtures, examples, scripts,
-# lock files, sanitized reports, and reviewed evidence tracked.
-# Do not blanket-ignore evidence/, artifacts/, *.json, or *.yaml.
+# Keep tests, docs, schemas, fixtures, examples, lock files and reviewed evidence.
+# Do not ignore evidence/, artifacts/, tests/, docs/, JSON or YAML globally.

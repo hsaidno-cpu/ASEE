@@ -1,67 +1,59 @@
-# Repository Baseline and Synchronization Record
+# ASEE Repository Baseline — v0.1.0-alpha
 
-Audit date: 2026-12-21
+Audit and integration record: 21 December 2026.
 
-## Repository identity
+## Canonical identity
 
-- Repository: `hsaidno-cpu/ASEE`
-- Visibility: Public
-- Default branch: `main`
-- Initial commit observed at audit: `2d2bcbf67dce029c3b189f2fe7737c1235f329a5`
-- Current synchronization candidate branch: `chore/asee-sync-baseline-0.1.1`
+- Repository: `https://github.com/hsaidno-cpu/ASEE`
+- Product package: `asee-engine` version `0.1.0`
+- Engine license: MIT
+- Private operating plugin: `https://chatgpt.com/plugins/plugins_6b288dc05ba08191a68b3aa76c01f5af`
+- Notion synchronization baseline: `https://app.notion.com/p/43d99868397f818f98e0f1151578f8d5`
 
-## Initial default-branch inventory
+## License decision
 
-The audited initial tree exposed:
-- `README.md`
-- `.gitignore`
-- `LICENSE`
+The engine repository adopts **MIT**. The decision preserves the license explicitly carried by the original ASEE engine source archive and aligns the engine's `LICENSE` with its `pyproject.toml` SPDX metadata. The plugin's own MIT license is a separate artifact and was not used as the engine's licensing authority.
 
-The following were not found in the inspected default-branch files:
-- executable ASEE runtime source;
-- `pyproject.toml` or other package/build manifest;
-- dependency lock file;
-- tests and acceptance fixtures;
-- machine-readable schemas/contracts;
-- GitHub Actions CI workflows.
+The repository's original bootstrap-only Apache-2.0 file was replaced with the MIT license for this project after the source owner selected a single consistent project license. This repository's initial scaffold had only a README, Python `.gitignore`, and license; no third-party runtime source was present in that bootstrap tree. Third-party dependencies and later contributions still require license review before acceptance.
 
-This branch adds documentation and repository hygiene only. It does not import or claim to implement the engine.
+## Engine implementation imported
 
-## License reconciliation
+The integrated engine contains:
+- Python package `asee/` with goal contracts, planner, capability catalog, provider adapter, workspace change gate, verification runner, recovery loop, SQLite evidence ledger, evolution planner, reporting and reproducible packaging;
+- package metadata and CLI entry point in `pyproject.toml`;
+- local demo workspace under `examples/demo-workspace/`;
+- existing 19 unit tests under `tests/`;
+- independently authored protected acceptance/security suite under `acceptance/`;
+- architecture, assurance and security documents;
+- GitHub Actions CI for Python 3.11, 3.12 and 3.13.
 
-The current repository `LICENSE` is Apache-2.0. The separately prepared local reference-implementation archive carries MIT licensing metadata. The ASEE Orchestrator plugin itself has its own MIT package license.
+Goal Cup prompt/compliance preparation files were deliberately excluded from the ASEE engine repository. Any competition submission must be kept as a separate product/repository and follow the current event rules.
 
-These are three separate licensing contexts. The engine source import must remain blocked until the engine repository license and package metadata are explicitly reconciled. This branch does not change `LICENSE`.
+## Security hardening added during integration
 
-## Repository hygiene policy
+- Normalized POSIX relative paths only; Windows backslashes, drive/ADS colon syntax, absolute paths and traversal segments are rejected.
+- Provider patches cannot target the goal contract or protected acceptance/verification directories.
+- Symlinks in the write path are rejected.
+- The full changeset is validated before any file is staged; each staged file uses a unique temporary path and atomic per-file replacement.
+- Provider snapshots and source manifests exclude common key/certificate formats and secret-bearing credential directories, while retaining `.env.example` and `.env.template`.
+- Generic `config.json` files are not blanket-excluded because they may be ordinary product configuration.
 
-The customized `.gitignore` excludes:
-- Python bytecode, virtual environments and build output;
-- test and static-analysis caches;
-- environment secret files and common private-key formats;
-- local ASEE state, transient run/log output and generated runtime artifacts;
-- local database sidecars, temporary files, OS noise and IDE state.
+This is defense in depth, not hardened OS isolation. Filesystem race attacks and unrestricted child-process execution require an external container/VM boundary and further qualification.
 
-It deliberately does not ignore `tests/`, `docs/`, `schemas/`, `fixtures/`, `evidence/`, `artifacts/`, JSON/YAML files, or lock files. Only `evidence/runtime/` and `artifacts/generated/` are ignored among the evidence/artifact namespaces.
+## Qualification evidence
 
-## Cross-artifact authority
+Local qualification in this integration session:
+- Existing unit tests: 19/19 PASS.
+- Independent protected acceptance tests: 22/22 PASS after final test expansion.
+- Python source compile check: PASS.
+- Wheel build with no third-party runtime dependencies: PASS.
+- Demo execution without an API key: `VERIFICATION_ONLY`; all 3 acceptance criteria passed; 9-event ledger hash chain verified; deterministic source archive produced.
 
-- Notion holds the architecture/operating contract, decisions and synchronization record.
-- This GitHub repository holds executable implementation, tests, schemas, build metadata, CI and source-bound evidence.
-- The private ASEE Orchestrator plugin holds skill instructions and routing guidance; it is not the engine runtime.
-- HSO/HACP and HSAR retain their designated ecosystem ownership boundaries.
+Not demonstrated:
+- Live external provider request or autonomous source generation.
+- Provider-backed repair through an actual API.
+- Cross-platform or multi-version execution beyond local Python 3.13.
+- Hardened OS sandbox/process-tree containment.
+- HSO Action dispatch, HSAR registration, target-host invocation, production deployment or external attestation.
 
-## Remaining gates
-
-1. Resolve the engine repository license and align package metadata.
-2. Import executable source only after the license gate is closed.
-3. Add a build manifest and dependency lock.
-4. Add protected acceptance tests and fixtures.
-5. Add CI, secret scanning, dependency/security checks and reproducible packaging.
-6. Bind all results to exact source commit SHA and artifact SHA-256 digests.
-7. Verify actual target-host invocation separately from local tests.
-8. Register an ecosystem capability in HSAR only after source identity, capability scope and evidence have been independently accepted.
-
-## Non-claims
-
-This baseline does not claim that ASEE is implemented, tested, autonomously executed, host-verified, integrated with HSO/HSAR, or deployed to production.
+Exact CI revision and job status must be read from the associated GitHub PR/Actions before marking the GitHub gate complete.
