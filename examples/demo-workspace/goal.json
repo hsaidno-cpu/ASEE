@@ -1,0 +1,45 @@
+{
+  "goal_id": "GOAL-ASEE-DEMO-001",
+  "title": "Verified Capability Demo Service",
+  "goal": "Build and verify a tiny local service that reports its current capability state and exposes a health endpoint.",
+  "acceptance_criteria": [
+    "The service exposes a health endpoint returning HTTP 200.",
+    "The capability state endpoint returns a JSON object with a service name and capability status.",
+    "All automated tests pass."
+  ],
+  "constraints": [
+    "Use Python standard library only.",
+    "Do not require network access to run unit tests.",
+    "Keep state and evidence local to the workspace."
+  ],
+  "stack": [
+    "python",
+    "stdlib"
+  ],
+  "verification_commands": [
+    [
+      "python",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "acceptance",
+      "-v"
+    ]
+  ],
+  "max_iterations": 2,
+  "timeout_seconds": 30,
+  "acceptance_evidence_map": {
+    "The service exposes a health endpoint returning HTTP 200.": [
+      "test_health_endpoint"
+    ],
+    "The capability state endpoint returns a JSON object with a service name and capability status.": [
+      "test_capability_endpoint"
+    ],
+    "All automated tests pass.": [
+      "test_health_endpoint",
+      "test_capability_endpoint",
+      "test_unknown_endpoint_is_404"
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+name: ASEE CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asee-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package
+        run: python -m pip install --no-deps -e .
+      - name: Compile source
+        run: python -m compileall -q asee acceptance tests examples
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Independent acceptance tests
+        run: python -m unittest discover -s acceptance -v
+      - name: Verify installed CLI
+        run: asee --help

@@ -1,92 +1,60 @@
 # ASEE Architecture and Operating Boundaries
 
-## 1. Purpose
+## Purpose
 
-The Autonomous Software Engineering and System Evolution Engine (ASEE) is intended to convert a bounded software goal into a testable architecture, controlled source changes, independent verification, recoverable failure history, evidence-linked evolution proposals, and reproducible packages.
+ASEE is a bounded engineering worker that turns a structured software goal into a plan, capability inventory, bounded provider-generated file changes, protected verification, recoverable failure history, an evidence ledger, evolution proposals, and reproducible packaging.
 
-ASEE is an engineering worker. It is not a universal ecosystem control plane and does not grant itself authority to change arbitrary repositories or production systems.
+## Lifecycle
 
-## 2. Lifecycle
+`Goal Contract -> Architecture Compiler -> Capability Discovery -> Engineering Backend -> Workspace Change Gate -> Protected Verification -> Bounded Recovery -> Evidence Ledger -> Evolution Planner -> Reproducible Package`
 
-`Goal Contract -> Architecture Compiler -> Capability Discovery -> Engineering Backend -> Workspace Change Gate -> Independent Self-Test -> Bounded Recovery -> Evidence Ledger -> Evolution Planner -> Reproducible Package and Handoff`
-
-The recovery stage is conditional. Failed attempts and their evidence are preserved; recovery adds new events and never silently erases the original result.
-
-## 3. Core responsibilities
+## Components
 
 | Component | Responsibility | Boundary |
-| --- | --- | --- |
-| Goal Contract | Defines outcome, scope, non-goals, constraints and measurable acceptance criteria | Protected from agent edits during execution |
-| Architecture Compiler | Converts the goal into components, interfaces, dependency graph and testable plan | Proposed design is not implementation evidence |
-| Capability Discovery | Inventories required skills, tools, models, hosts, libraries and prerequisites | Installed is not callable; callable is not invoked |
-| Engineering Backend | Invokes an actual available coding agent within bounded limits | No fabricated provider, host, credential or API |
-| Workspace Change Gate | Enforces allowed paths, protected files and bounded operations | Application-level path checks are not OS sandboxing |
-| Independent Self-Test | Evaluates product changes against a protected acceptance oracle | Agent self-report is not independent evidence |
-| Bounded Recovery | Classifies failures and applies limited repairs while preserving history | Does not weaken acceptance criteria |
-| Evidence Ledger | Binds events, exact source revision, test outputs and artifact SHA-256 digests | Local ASEE ledger is not HSO's canonical Action Ledger |
-| Evolution Planner | Turns evidence-backed findings into candidate improvement proposals | Proposal is not automatic adoption |
-| Reproducible Packaging | Produces verifiable handoff artifacts and reproduction instructions | Packaging is not deployment or host verification |
+|---|---|---|
+| Goal Contract | Defines outcome, scope, constraints and measurable criteria | Root `goal.json` is protected from provider patches |
+| Architecture Compiler | Derives a bounded modular-monolith plan and required gates | Rule-based heuristic, not an optimizer |
+| Capability Discovery | Emits an explicit local capability inventory | No HSAR registration or external host discovery claim |
+| Engineering Backend | Optional OpenAI-compatible provider adapter | Only available when configured; not live-verified here |
+| Workspace Change Gate | Validates relative paths, protected paths, symlinks and secret paths | Defense in depth, not OS sandboxing |
+| Self-Testing | Executes declared argv checks using `shell=False` and timeouts | Commands still execute with caller's OS permissions |
+| Failure Recovery | Bounded retry/recovery loop that appends ledger history | Cannot repair source without provider |
+| Evidence Ledger | SQLite append-only triggers and SHA-256 hash-chain events | Local, tamper-evident; no external signing/anchoring |
+| Evolution Engine | Emits evidence-linked recommendations | No autonomous adoption or approval |
+| Reproducible Packaging | Source manifest and normalized tar.gz output | Cross-platform reproducibility still needs qualification |
 
-## 4. Ecosystem ownership
+## Ownership and non-duplication
 
-- HSMART: architecture and governance reference. ASEE does not silently mutate HSMART.
-- HSO/HACP: ecosystem Action identity/state, policy and authorization, canonical Action Ledger, ecosystem dispatch and independent verification ownership.
-- HSAR: canonical ecosystem capability identity and registration.
-- BIM-SALABIM SYSDEV: engineering methodology and product-local skill taxonomy; presence of a skill package is not proof of target-host invocation.
-- GOV-01: human approval authority for consequential governed changes in the HSMART-HSO scope.
-- ASEE: bounded local goal execution, workspace changes, run state, local evidence and package output.
+- HSMART: architecture and governance reference.
+- HSO/HACP: ecosystem Action identity/state, policy/authorization, canonical Action Ledger, ecosystem orchestration and dispatch.
+- HSAR: canonical ecosystem capability registry.
+- BIM-SALABIM SYSDEV: engineering methods and product-local skill taxonomy; package presence does not prove host invocation.
+- GOV-01: human approval authority for consequential HSMART-HSO changes.
+- ASEE: bounded goal workspace, local run state, local evidence and reproducible package output.
 
-No second master orchestrator, canonical Action Ledger, ecosystem Capability Registry or human approval authority is introduced inside ASEE.
+ASEE must not introduce another ecosystem master orchestrator, Action Ledger, Capability Registry, or approval authority.
 
-## 5. Capability and outcome states
+## Capability and outcome states
 
-Capability lifecycle:
+Capability lifecycle: `DISCOVERED -> ANALYZED -> IMPLEMENTED -> TESTED -> VERIFIED -> HOST_VERIFIED`.
 
-`DISCOVERED -> ANALYZED -> IMPLEMENTED -> TESTED -> VERIFIED -> HOST_VERIFIED`
+Claim strength: `CLAIMED`, `EVIDENCE_VERIFIED`, `PERFORMANCE_VALIDATED`.
 
-Claim strength:
-- `CLAIMED`: asserted but not independently established.
-- `EVIDENCE_VERIFIED`: required evidence has been checked against the stated contract.
-- `PERFORMANCE_VALIDATED`: measured under a named workload, environment and repeatable method.
+Execution outcomes:
+- `VERIFIED`: real provider-driven source change, protected acceptance pass, full criterion evidence mapping, and valid evidence ledger.
+- `VERIFICATION_ONLY`: unchanged product passed the mapped checks and ledger integrity validation.
+- `UNVERIFIED`: any required acceptance/evidence/provenance check is incomplete or failed.
 
-Execution outcome:
-- `VERIFIED`: autonomous provider changed product source; protected acceptance checks passed; every criterion maps to actual test evidence; provenance and ledger integrity are valid.
-- `VERIFICATION_ONLY`: an unchanged existing product passed mapped checks and ledger integrity.
-- `UNVERIFIED`: acceptance, provenance, criterion mapping or evidence integrity is incomplete or failed.
+## Safety boundaries
 
-Engineering Success and Evolution Success are separate dimensions. A green test suite alone does not prove autonomous engineering or successful evolution.
+Each run declares scope and acceptance criteria. The provider cannot modify goal and protected acceptance directories. Change paths are portable normalized POSIX paths; absolute paths, traversal, Windows-specific ambiguous paths, symlinks, and sensitive files are rejected. Changesets are preflighted before writes and staged through unique temporary files.
 
-## 6. Execution safety
+This application-level gate is not a hardened sandbox. Run untrusted or long-lived coding agents inside a disposable least-privilege container or VM. Verification commands are user-declared code and run with the invoking OS user's permissions.
 
-Each run must declare:
-- writable and protected paths;
-- allowed commands and argument arrays;
-- actual host/provider identity and version;
-- iteration, time, token, spend and parallelism limits;
-- network and process permissions;
-- disposable workspace/container/VM isolation appropriate to the risk;
-- secret exclusions and artifact destinations.
+## Evidence model
 
-A coding agent must not modify its own goal contract, acceptance oracle, evidence policy, run ledger or verification configuration. Do not mount unrelated repositories, home directories, SSH/GPG keys or cloud credentials into an untrusted run.
+Evidence events bind a sequence, UTC timestamp, event type, canonical payload, previous digest and SHA-256 event digest. Artifacts are separately hashed. A valid chain detects certain forms of alteration but does not prove factual correctness, trusted authorship, independent review, or external immutability.
 
-## 7. Evidence model
+## External integrations
 
-Every material evidence event should bind:
-- unique event ID and monotonic sequence;
-- UTC timestamp and event type;
-- goal/run/capability or criterion identity;
-- repository and exact source revision;
-- canonical payload, command/test reference and environment;
-- artifact URI, size and SHA-256 digest;
-- previous digest and current event digest;
-- reviewer and independent verification metadata where applicable.
-
-A valid hash chain demonstrates internal tamper evidence. It does not, by itself, prove factual correctness, trusted authorship or independent review.
-
-## 8. External integrations
-
-ASEE can use only host/provider adapters that are actually available and documented in the execution environment. A skills-only plugin package does not create an execution backend. Any HSO, HSAR, Notion, GitHub, model-provider or remote-host integration requires an explicit adapter contract, least-privilege permissions, invocation receipt, exact revision and independent acceptance.
-
-## 9. Current implementation claim
-
-This document defines the repository architecture baseline. The GitHub repository remains BOOTSTRAP_ONLY until executable source, build metadata, dependency lock, tests, schemas and CI evidence are present and validated.
+No verified HSO Action dispatch, HSAR registration, ChatGPT/Codex/Claude host invocation, remote MCP endpoint, production deployment, or external attestation is included in v0.1.0-alpha. Each requires an explicit adapter, permission boundary, exact invocation receipt and independent acceptance.
