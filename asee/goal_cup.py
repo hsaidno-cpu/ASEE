@@ -860,23 +860,22 @@ def read_initial_prompt(prompt_file: str | None = None) -> str:
     elif not sys.stdin.isatty():
         prompt = sys.stdin.read()
     else:
-        print("Paste the complete initial prompt. Finish with a line containing " + PROMPT_TERMINATOR)
-        lines: list[str] = []
-        while True:
-            line = sys.stdin.readline()
-            if line == "":
-                break
-            if line.rstrip("\r\n") == PROMPT_TERMINATOR:
-                break
-            lines.append(line)
-        prompt = "".join(lines)
+        try:
+            from prompt_toolkit import PromptSession
+            from prompt_toolkit.key_binding import KeyBindings
+        except ImportError as exc:
+            raise GoalCupError("Install ASEE with its prompt_toolkit dependency to accept Goal Cup bracketed multi-line paste") from exc
+        bindings = KeyBindings()
+
+        @bindings.add("enter")
+        def _submit_multiline(event: Any) -> None:
+            event.current_buffer.validate_and_handle()
+
+        session = PromptSession(multiline=True, key_bindings=bindings)
+        prompt = session.prompt("Paste the complete first message, then press Enter: ")
     prompt = prompt.strip()
-    if prompt.endswith(PROMPT_TERMINATOR):
-        prompt = prompt[: -len(PROMPT_TERMINATOR)].rstrip()
     if not prompt:
         raise GoalCupError("The initial prompt cannot be empty")
-    if len(prompt) > MAX_PROMPT_CHARS:
-        raise GoalCupError(f"The initial prompt exceeds the Goal Cup {MAX_PROMPT_CHARS}-character limit")
     return prompt
 
 
@@ -890,61 +889,122 @@ def read_continue_input() -> str:
     return "keep going"
 
 
+def _session_directory(trace_dir: Path) -> Path:
+    if configured := os.environ.get("ASEE_SESSION_DIR"):
+        return Path(configured).expanduser().resolve()
+    # The official connector places GOALCUP_TRACE_DIR at {home}/traces.
+    # Keep resumable state in that harness-specific home, not in the product repo
+    # or the participant's normal home directory.
+    return trace_dir.expanduser().resolve().parent / "sessions"
+
+
+def _resume_session(store: SessionStore, workspace: Path, session: dict[str, Any], trace_dir: Path) -> tuple[dict[str, Any], TraceWriter]:
+    session["status"] = "active"
+    session["messages"].append({"role": "user", "content": "keep going"})
+    trace = TraceWriter(trace_dir, session["session_id"])
+    session["resume_count"] = int(session.get("resume_count", 0)) + 1
+    trace.append("session_resumed", resume_count=session["resume_count"])
+    store.save(session)
+    return session, trace
+
+
 def run_cli(args: argparse.Namespace) -> int:
     workspace = Path(args.workspace).expanduser().resolve()
-    local = load_local_env(workspace)
-    session_dir = Path(os.environ.get("ASEE_SESSION_DIR", "~/.asee/goal-cup/sessions"))
-    store = SessionStore(session_dir)
+    trace_value = os.environ.get("GOALCUP_TRACE_DIR")
+    if not trace_value:
+        raise GoalCupError("GOALCUP_TRACE_DIR is required; refusing to start without Goal Cup recording")
+    trace_dir = Path(trace_value).expanduser().resolve()
+    store = SessionStore(_session_directory(trace_dir))
+
     if args.resume:
         session = store.load_latest(workspace)
-        local = {**store.load_secrets(session), **local}
         read_continue_input()
-        session["status"] = "active"
-        session["messages"].append({"role": "user", "content": "keep going"})
-        trace_dir = os.environ.get("GOALCUP_TRACE_DIR")
-        if not trace_dir:
-            raise GoalCupError("GOALCUP_TRACE_DIR is required; refusing an unrecorded continuation")
-        secret_values = tuple(value for key, value in local.items() if key in {"ASEE_API_KEY", "GH_TOKEN"})
-        trace = TraceWriter(Path(trace_dir), session["session_id"], secrets=secret_values)
-        trace.append("session_resumed", resume_count=int(session.get("resume_count", 0)) + 1)
-        session["resume_count"] = int(session.get("resume_count", 0)) + 1
-        store.save(session)
+        session, trace = _resume_session(store, workspace, session, trace_dir)
     else:
-        prompt = read_initial_prompt(args.prompt_file)
-        trace_dir = os.environ.get("GOALCUP_TRACE_DIR")
-        if not trace_dir:
-            raise GoalCupError("GOALCUP_TRACE_DIR is required; refusing to start without Goal Cup trace recording")
-        repo_value = setting("GOALCUP_REPO_URL", local)
-        if not repo_value:
-            raise GoalCupError("GOALCUP_REPO_URL is required and must identify the new empty public repository")
-        repo_url = validate_repo_url(repo_value)
-        if not setting("GH_TOKEN", local):
-            raise GoalCupError("GH_TOKEN is required for the new submission repository")
-        api_key = setting("ASEE_API_KEY", local)
-        base_url = setting("ASEE_API_BASE_URL", local, "https://api.openai.com/v1")
-        model_name = setting("ASEE_MODEL", local, "gpt-4.1-mini")
-        # Fail preflight before creating .git or changing the fresh workspace.
-        OpenAIChatClient(api_key or "", base_url or "", model_name or "", require_proxy=True)
-        secret_values = tuple(value for key, value in local.items() if key in {"ASEE_API_KEY", "GH_TOKEN"}) + tuple(
-            value for name in ("ASEE_API_KEY", "GH_TOKEN") if (value := os.environ.get(name))
-        )
-        preflight_trace = TraceWriter(Path(trace_dir), "preflight", secrets=secret_values)
-        validate_fresh_workspace(workspace)
-        repo_info = verify_public_github_repository(repo_url, local)
-        preflight_trace.append("submission_repository_verified", repository=repo_info)
-        initialize_submission_repository(workspace, repo_url, local)
-        duration = int(os.environ.get("ASEE_RUN_DURATION_SECONDS", str(MAX_RUN_SECONDS)))
-        if duration < 60 or duration > MAX_RUN_SECONDS:
-            raise GoalCupError(f"ASEE_RUN_DURATION_SECONDS must be between 60 and {MAX_RUN_SECONDS}")
-        session = store.create(workspace, repo_url, prompt, duration)
-        moved_settings = store.stash_workspace_secrets(workspace, session)
-        local.update(moved_settings)
-        trace = TraceWriter(Path(trace_dir), session["session_id"], secrets=secret_values)
-        trace.append("session_started", repository_url=repo_url, workspace=str(workspace), duration_seconds=duration, prompt_characters=len(prompt), local_secrets_relocated=bool(moved_settings))
-        preflight_trace.append("preflight_passed", repository_url=repo_url, workspace=str(workspace))
-    result = run_agent(session, workspace, local, trace, store)
+        first_message = read_initial_prompt(args.prompt_file)
+        # Goal Cup's recovery contract may restart a failed part without --continue;
+        # the resumed conversation then opens with only this literal message.
+        if first_message == "keep going" and store.latest_path.is_file():
+            session = store.load_latest(workspace)
+            session, trace = _resume_session(store, workspace, session, trace_dir)
+        else:
+            validate_fresh_workspace(workspace)
+            submission_url = extract_submission_url(first_message)
+            validate_prompt_length(first_message, submission_url)
+            practice_mode = submission_url is None
+            if not practice_mode:
+                token_file = workspace / ".env.local"
+                if token_file.is_symlink() or not token_file.is_file():
+                    raise GoalCupError("Competition run requires the intact .env.local credential file supplied by the participant; ASEE will not read or alter it")
+            api_key = setting("ASEE_API_KEY")
+            base_url = setting("ASEE_API_BASE_URL", "https://api.openai.com/v1")
+            model_name = setting("ASEE_MODEL", "gpt-4.1-mini")
+            # Preflight transport and provider configuration before starting the agent loop.
+            OpenAIChatClient(api_key or "", base_url or "", model_name or "", require_proxy=True)
+            configured_duration = int(os.environ.get("ASEE_RUN_DURATION_SECONDS", str(MAX_RUN_SECONDS)))
+            if practice_mode:
+                duration = min(configured_duration, 600)
+            else:
+                duration = min(configured_duration, MAX_RUN_SECONDS)
+            if duration < 60 or duration > MAX_RUN_SECONDS:
+                raise GoalCupError(f"ASEE_RUN_DURATION_SECONDS must be between 60 and {MAX_RUN_SECONDS}")
+            session = store.create(workspace, submission_url, first_message, duration)
+            trace = TraceWriter(trace_dir, session["session_id"])
+            trace.append(
+                "session_started",
+                run_mode="practice" if practice_mode else "submission",
+                repository_url=submission_url,
+                workspace=str(workspace),
+                duration_seconds=duration,
+                direct_prompt_characters=len(first_message),
+            )
+
+    result = run_agent(session, workspace, {}, trace, store)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] in {"completed", "paused", "paused_deadline", "paused_call_limit", "paused_tool_limit"} else 2
+
+
+def _git_output(workspace: Path, argv: list[str]) -> str:
+    result = run_workspace_command(workspace, argv, 45, {})
+    if result["exit_code"] != 0:
+        detail = (result.get("stderr") or result.get("stdout") or "unknown Git error")[-2000:]
+        raise GoalCupError(f"Git completion check failed for {argv}: {detail}")
+    return result.get("stdout", "").strip()
+
+
+def verify_submission_completion(workspace: Path, session: dict[str, Any]) -> dict[str, Any]:
+    for name in ("GOALCUP.md", "LICENSE"):
+        path = workspace / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+            raise GoalCupError(f"Required submission file is missing, empty or unsafe: {name}")
+    license_text = (workspace / "LICENSE").read_text(encoding="utf-8")[:8000]
+    if "MIT License" not in license_text and "SPDX-License-Identifier: MIT" not in license_text:
+        raise GoalCupError("Submission LICENSE must explicitly identify the MIT License")
+    token_file = workspace / ".env.local"
+    if token_file.is_symlink() or not token_file.is_file():
+        raise GoalCupError("The participant-provided .env.local must remain intact for Goal Cup Git authentication")
+    remote_url = _git_output(workspace, ["git", "remote", "get-url", "origin"])
+    if validate_repo_url(remote_url) != session.get("repository_url"):
+        raise GoalCupError("The configured origin does not match the repository in the initial Goal Cup push block")
+    worktree = _git_output(workspace, ["git", "status", "--porcelain"])
+    branch = _git_output(workspace, ["git", "branch", "--show-current"])
+    head = _git_output(workspace, ["git", "rev-parse", "HEAD"])
+    remote = _git_output(workspace, ["git", "ls-remote", "origin", "refs/heads/main"])
+    remote_sha = remote.split()[0] if remote else ""
+    if worktree:
+        raise GoalCupError("Submission cannot be marked completed while the Git worktree is dirty")
+    if branch != "main":
+        raise GoalCupError("Submission must be pushed from the main branch")
+    if not head or head != remote_sha:
+        raise GoalCupError("Local HEAD does not match origin/main; push the final commit before finishing")
+    return {
+        "goal_cup_md": "present",
+        "license": "MIT",
+        "branch": branch,
+        "head_sha": head,
+        "remote_sha": remote_sha,
+        "worktree_clean": True,
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
