@@ -124,7 +124,7 @@ def _safe_text(value: Any, secrets: tuple[str, ...] = ()) -> Any:
         for secret in secrets:
             if secret and len(secret) >= 6:
                 result = result.replace(secret, "[REDACTED]")
-        result = re.sub(r"(?i)\b(?:ghp|github_pat|glpat|sk)-[A-Za-z0-9_=-]{12,}\b", "[REDACTED_TOKEN]", result)
+        result = re.sub(r"(?i)\b(?:gh[pousr]_|github_pat_|glpat-|sk-)[A-Za-z0-9_=-]{12,}\b", "[REDACTED_TOKEN]", result)
         result = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)[^\s]+", r"\1[REDACTED]", result)
         return result
     if isinstance(value, list):
@@ -487,9 +487,9 @@ ALLOWED_EXECUTABLES = {
     "python", "python3", "py", "pytest", "pip", "pip3", "uv",
     "node", "npm", "npx", "pnpm", "yarn", "tsc", "vite",
     "go", "cargo", "rustc", "make", "cmake", "ruff", "mypy",
-    "git",
+    "git", "goalcup",
 }
-ALLOWED_GIT_SUBCOMMANDS = {"add", "status", "commit", "push", "log", "diff", "rev-parse", "branch", "remote", "ls-files", "show", "tag"}
+ALLOWED_GIT_SUBCOMMANDS = {"init", "config", "add", "status", "commit", "push", "log", "diff", "rev-parse", "branch", "remote", "ls-files", "ls-remote", "show"}
 
 
 def _valid_git_config(argv: list[str]) -> bool:
