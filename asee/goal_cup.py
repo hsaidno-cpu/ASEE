@@ -367,10 +367,7 @@ def _provider_opener(require_proxy: bool) -> urllib.request.OpenerDirector:
     if require_proxy and not proxy:
         raise GoalCupError("HTTPS_PROXY is missing. Goal Cup mode must send model traffic through the official recorder proxy")
     proxies = {"https": proxy} if proxy else {}
-    http_proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
-    if http_proxy:
-        proxies["http"] = http_proxy
-    ca_file = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    ca_file = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("NODE_EXTRA_CA_CERTS")
     context = ssl.create_default_context(cafile=ca_file if ca_file and Path(ca_file).is_file() else None)
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=context))
 
@@ -513,8 +510,10 @@ def _valid_git_config(argv: list[str]) -> bool:
 def validate_command(argv: list[str]) -> tuple[str, str]:
     if not isinstance(argv, list) or not argv or len(argv) > 128:
         raise GoalCupError("argv must be a non-empty array with at most 128 arguments")
-    if any(not isinstance(arg, str) or not arg or "\x00" in arg or len(arg) > 8000 for arg in argv):
-        raise GoalCupError("Every argv item must be non-empty text without NUL and at most 8000 characters")
+    for index, arg in enumerate(argv):
+        allowed_empty = argv[0] == "git" and len(argv) > 2 and argv[1] == "config" and index == 4
+        if not isinstance(arg, str) or (not arg and not allowed_empty) or "\x00" in arg or len(arg) > 8000:
+            raise GoalCupError("Every argv item must be text without NUL and at most 8000 characters; empty text is allowed only for the Goal Cup credential-helper reset")
     raw_executable = Path(argv[0]).name.casefold()
     executable = raw_executable[:-4] if raw_executable.endswith(".exe") else raw_executable
     if argv[0] != raw_executable and argv[0] != raw_executable + ".exe":
@@ -598,9 +597,8 @@ def _command_env(workspace: Path, local: dict[str, str], executable: str, subcom
     for key in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
         if key in os.environ:
             env[key] = os.environ[key]
-    env["HOME"] = str((workspace / ".asee" / "runtime-home").resolve())
-    Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
-    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"):
+    env["HOME"] = str(_private_runtime_home())
+    for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "GOALCUP_TIME_LEFT_FILE"):
         value = os.environ.get(key)
         if value:
             env[key] = value
@@ -608,13 +606,9 @@ def _command_env(workspace: Path, local: dict[str, str], executable: str, subcom
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_CONFIG_GLOBAL"] = os.devnull
-        hooks = workspace / ".asee" / "empty-hooks"
+        hooks = _private_runtime_home() / "empty-hooks"
         hooks.mkdir(parents=True, exist_ok=True)
-        token = setting("GH_TOKEN", local)
         entries = [("core.hooksPath", str(hooks)), ("protocol.file.allow", "never")]
-        if token and subcommand in {"push", "ls-remote"}:
-            basic = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
-            entries.append(("http.https://github.com/.extraheader", "AUTHORIZATION: basic " + basic))
         env["GIT_CONFIG_COUNT"] = str(len(entries))
         for index, (key, value) in enumerate(entries):
             env[f"GIT_CONFIG_KEY_{index}"] = key
@@ -693,7 +687,7 @@ def execute_tool(name: str, arguments: dict[str, Any], workspace: Path, local: d
             raise GoalCupError("finish_run requires status, summary, and tests_and_evidence")
         if status == "completed" and int(session.get("tests_run", 0)) < 1:
             raise GoalCupError("Completion refused: run at least one successful real test command before finishing")
-        submission = verify_submission_completion(workspace, local) if status == "completed" else None
+        submission = verify_submission_completion(workspace, session) if status == "completed" and not session.get("practice_mode") else None
         session["finish"] = {"status": status, "summary": summary, "tests_and_evidence": evidence, "submission_verification": submission, "recorded_at": utc_now()}
         session["status"] = "completed" if status == "completed" else "blocked"
         return {"accepted": True, "finish": session["finish"]}
@@ -730,9 +724,9 @@ def _messages_for_request(messages: list[dict[str, Any]], max_messages: int = 80
 
 
 def run_agent(session: dict[str, Any], workspace: Path, local: dict[str, str], trace: TraceWriter, store: SessionStore) -> dict[str, Any]:
-    api_key = setting("ASEE_API_KEY", local)
-    base_url = setting("ASEE_API_BASE_URL", local, "https://api.openai.com/v1")
-    model_name = setting("ASEE_MODEL", local, "gpt-4.1-mini")
+    api_key = setting("ASEE_API_KEY")
+    base_url = setting("ASEE_API_BASE_URL", "https://api.openai.com/v1")
+    model_name = setting("ASEE_MODEL", "gpt-4.1-mini")
     if not api_key or not base_url or not model_name:
         raise GoalCupError("ASEE_API_KEY, ASEE_API_BASE_URL and ASEE_MODEL must be configured before the run")
     client = OpenAIChatClient(api_key=api_key, base_url=base_url, model=model_name, require_proxy=True)
@@ -1007,16 +1001,44 @@ def verify_submission_completion(workspace: Path, session: dict[str, Any]) -> di
     }
 
 
+def build_commit() -> str:
+    package_root = Path(__file__).resolve().parents[1]
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(package_root), "rev-parse", "--short=7", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            shell=False,
+            check=False,
+        )
+        candidate = result.stdout.strip()
+        if result.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{7,40}", candidate):
+            return candidate[:7].lower()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        from importlib.metadata import distribution
+        direct_url = distribution("asee-engine").read_text("direct_url.json")
+        if direct_url:
+            commit = json.loads(direct_url).get("vcs_info", {}).get("commit_id", "")
+            if re.fullmatch(r"[0-9a-fA-F]{7,40}", commit):
+                return commit[:7].lower()
+    except Exception:
+        pass
+    return "unknown"
+
+
 def build_parser() -> argparse.ArgumentParser:
-    version = f"ASEE {__version__} {PUBLIC_SOURCE}"
+    version = f"ASEE {__version__}+{build_commit()} github.com/hsaidno-cpu/ASEE"
     parser = argparse.ArgumentParser(
         prog="homemade-agent",
         description="ASEE autonomous root coding-agent harness for the Goal Cup Proxy",
     )
     parser.add_argument("--version", action="version", version=version)
     parser.add_argument("--continue", dest="resume", action="store_true", help="Resume the latest saved ASEE conversation; input must be exactly 'keep going'")
-    parser.add_argument("--workspace", default=os.environ.get("GOALCUP_WORKSPACE", "."), help="Fresh product workspace (defaults to current directory)")
-    parser.add_argument("--prompt-file", help="Read the single initial prompt from a UTF-8 file")
+    parser.add_argument("--workspace", default=os.environ.get("GOALCUP_WORKSPACE", "."), help="Product workspace; Goal Cup starts this program in the workspace")
+    parser.add_argument("--prompt-file", help="Read a single first message from a UTF-8 file (local testing only)")
     return parser
 
 
