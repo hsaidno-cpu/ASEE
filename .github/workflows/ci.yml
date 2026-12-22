@@ -42,6 +42,5 @@ jobs:
         run: |
           version="$(homemade-agent --version)"
           test "${#version}" -le 64
-          echo "$version" | grep -Eq '^ASEE [0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{7} github\.com/hsaidno-cpu/ASEE
-
+          echo "$version" | grep -Eq '^ASEE [0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{7} github\.com/hsaidno-cpu/ASEE$'
           python -c "import prompt_toolkit; print(prompt_toolkit.__version__)"
