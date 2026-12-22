@@ -179,5 +179,96 @@ class GoalCupContextTests(unittest.TestCase):
                 _provider_opener(require_proxy=True)
 
 
+
+class GoalCupSecretAndCompletionTests(unittest.TestCase):
+    def test_workspace_secrets_are_moved_outside_product_and_restored_for_resume(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "product"
+            workspace.mkdir()
+            env_file = workspace / ".env.local"
+            env_file.write_text("GH_TOKEN=ghp_exampletoken123\nASEE_MODEL=unit-test-model\n", encoding="utf-8")
+            store = SessionStore(root / "sessions")
+            session = store.create(workspace, "https://github.com/acme/product.git", "Build a product", 3600)
+            secrets = store.stash_workspace_secrets(workspace, session)
+            self.assertFalse(env_file.exists())
+            self.assertTrue(session["secret_file"])
+            secret_path = Path(session["secret_file"])
+            self.assertTrue(secret_path.is_file())
+            self.assertNotIn(workspace.resolve(), secret_path.parents)
+            self.assertEqual(secrets["GH_TOKEN"], "ghp_exampletoken123")
+            self.assertEqual(store.load_secrets(session), secrets)
+            if os.name != "nt":
+                self.assertEqual(secret_path.stat().st_mode & 0o777, 0o600)
+
+    def test_workspace_secret_reference_cannot_escape_vault(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "product"
+            workspace.mkdir()
+            store = SessionStore(root / "sessions")
+            session = store.create(workspace, "https://github.com/acme/product.git", "Build a product", 3600)
+            session["secret_file"] = str(root / "outside.env")
+            (root / "outside.env").write_text("GH_TOKEN=leak\n", encoding="utf-8")
+            with self.assertRaises(GoalCupError):
+                store.load_secrets(session)
+
+    def test_completion_requires_clean_main_and_matching_remote_sha(self):
+        from types import SimpleNamespace
+        from asee.goal_cup import verify_submission_completion
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            (workspace / "GOALCUP.md").write_text("Product intent\n", encoding="utf-8")
+            (workspace / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+            results = iter([
+                SimpleNamespace(stdout=""),
+                SimpleNamespace(stdout="main\n"),
+                SimpleNamespace(stdout="abc123\n"),
+                SimpleNamespace(stdout="abc123\trefs/heads/main\n"),
+            ])
+            with patch("asee.goal_cup._run_setup_git", side_effect=lambda *args, **kwargs: next(results)):
+                result = verify_submission_completion(workspace, {})
+            self.assertEqual(result["head_sha"], "abc123")
+            self.assertTrue(result["worktree_clean"])
+            self.assertEqual(result["license"], "MIT")
+
+    def test_completion_rejects_dirty_worktree(self):
+        from asee.goal_cup import verify_submission_completion
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            (workspace / "GOALCUP.md").write_text("Product intent\n", encoding="utf-8")
+            (workspace / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+            with patch("asee.goal_cup._run_setup_git", return_value=SimpleNamespace(stdout=" M app.py\n")):
+                with self.assertRaises(GoalCupError):
+                    verify_submission_completion(workspace, {})
+
+    def test_completion_rejects_unpushed_head(self):
+        from asee.goal_cup import verify_submission_completion
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            (workspace / "GOALCUP.md").write_text("Product intent\n", encoding="utf-8")
+            (workspace / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+            results = iter([
+                SimpleNamespace(stdout=""),
+                SimpleNamespace(stdout="main\n"),
+                SimpleNamespace(stdout="local-sha\n"),
+                SimpleNamespace(stdout="remote-sha\trefs/heads/main\n"),
+            ])
+            with patch("asee.goal_cup._run_setup_git", side_effect=lambda *args, **kwargs: next(results)):
+                with self.assertRaises(GoalCupError):
+                    verify_submission_completion(workspace, {})
+
+    def test_completion_requires_root_goal_cup_manifest_and_mit_license(self):
+        from asee.goal_cup import verify_submission_completion
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            (workspace / "GOALCUP.md").write_text("Product intent\n", encoding="utf-8")
+            (workspace / "LICENSE").write_text("Apache License\n", encoding="utf-8")
+            with self.assertRaises(GoalCupError):
+                verify_submission_completion(workspace, {})
+
+
 if __name__ == "__main__":
     unittest.main()
