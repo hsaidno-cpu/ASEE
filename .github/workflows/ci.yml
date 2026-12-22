@@ -29,7 +29,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package
-        run: python -m pip install --no-deps -e .
+        run: python -m pip install -e .
       - name: Compile source
         run: python -m compileall -q asee acceptance tests examples
       - name: Unit tests
@@ -42,4 +42,6 @@ jobs:
         run: |
           version="$(homemade-agent --version)"
           test "${#version}" -le 64
-          echo "$version"
+          echo "$version" | grep -Eq '^ASEE [0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{7} github\.com/hsaidno-cpu/ASEE
+
+          python -c "import prompt_toolkit; print(prompt_toolkit.__version__)"
