@@ -200,7 +200,7 @@ class SessionStore:
             "status": "active",
             "finish": None,
             "messages": [
-                {"role": "system", "content": system_prompt()},
+                {"role": "system", "content": system_prompt(repository_url is None)},
                 {"role": "user", "content": initial_prompt},
             ],
         }
@@ -299,10 +299,10 @@ def validate_prompt_length(initial_message: str, submission_url: str | None) -> 
 def validate_repo_url(value: str) -> str:
     parsed = urlparse(value)
     if parsed.scheme != "https" or parsed.hostname != "github.com" or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise GoalCupError("GOALCUP_REPO_URL must be a plain HTTPS GitHub repository URL without credentials")
+        raise GoalCupError("Submission URL must be a plain HTTPS GitHub repository URL without credentials")
     parts = [part for part in parsed.path.strip("/").split("/") if part]
     if len(parts) != 2 or any(part in {".", ".."} for part in parts):
-        raise GoalCupError("GOALCUP_REPO_URL must have the form https://github.com/OWNER/REPOSITORY")
+        raise GoalCupError("Submission URL must have the form https://github.com/OWNER/REPOSITORY")
     owner, repo = parts
     if repo.endswith(".git"):
         repo = repo[:-4]
@@ -325,140 +325,41 @@ def validate_fresh_workspace(workspace: Path) -> None:
         raise GoalCupError("Submission workspace is not empty; unexpected entries: " + ", ".join(sorted(unexpected)[:20]))
 
 
-def ensure_submission_gitignore(workspace: Path) -> None:
-    path = workspace / ".gitignore"
-    current = path.read_text(encoding="utf-8") if path.exists() else ""
-    required = [".env*", ".asee/", ".venv/", "venv/", "__pycache__/", "node_modules/", "dist/", "build/"]
-    missing = [line for line in required if line not in current.splitlines()]
-    if missing:
-        updated = current.rstrip()
-        if updated:
-            updated += "\n"
-        updated += "\n".join(missing) + "\n"
-        path.write_text(updated, encoding="utf-8")
+def _private_runtime_home() -> Path:
+    trace_dir = os.environ.get("GOALCUP_TRACE_DIR")
+    if not trace_dir:
+        raise GoalCupError("GOALCUP_TRACE_DIR is required; refusing an unrecorded command")
+    home = Path(trace_dir).expanduser().resolve().parent / "runtime-home"
+    home.mkdir(parents=True, exist_ok=True)
+    try:
+        home.chmod(0o700)
+    except OSError:
+        pass
+    return home
 
 
-def _git_environment(workspace: Path, local: dict[str, str], include_token: bool = True) -> dict[str, str]:
+def _command_env(workspace: Path, local: dict[str, str], executable: str, subcommand: str) -> dict[str, str]:
     env: dict[str, str] = {}
     for key in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
         if key in os.environ:
             env[key] = os.environ[key]
-    env["HOME"] = str((workspace / ".asee" / "runtime-home").resolve())
-    Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"):
+    env["HOME"] = str(_private_runtime_home())
+    for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "GOALCUP_TIME_LEFT_FILE"):
         value = os.environ.get(key)
         if value:
             env[key] = value
-    token = setting("GH_TOKEN", local)
-    if include_token and token:
-        basic = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
-        env["GIT_CONFIG_COUNT"] = "2"
-        env["GIT_CONFIG_KEY_0"] = "core.hooksPath"
-        env["GIT_CONFIG_VALUE_0"] = str((workspace / ".asee" / "empty-hooks").resolve())
-        env["GIT_CONFIG_KEY_1"] = "http.https://github.com/.extraheader"
-        env["GIT_CONFIG_VALUE_1"] = "AUTHORIZATION: basic " + basic
-        (workspace / ".asee" / "empty-hooks").mkdir(parents=True, exist_ok=True)
+    if executable == "git":
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        hooks = _private_runtime_home() / "empty-hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        entries = [("core.hooksPath", str(hooks)), ("protocol.file.allow", "never")]
+        env["GIT_CONFIG_COUNT"] = str(len(entries))
+        for index, (key, value) in enumerate(entries):
+            env[f"GIT_CONFIG_KEY_{index}"] = key
+            env[f"GIT_CONFIG_VALUE_{index}"] = value
     return env
-
-
-def _run_setup_git(workspace: Path, argv: list[str], local: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        argv,
-        cwd=workspace,
-        env=_git_environment(workspace, local),
-        capture_output=True,
-        text=True,
-        timeout=45,
-        shell=False,
-        check=False,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "unknown Git error")[-3000:]
-        raise GoalCupError(f"Git submission setup failed ({result.returncode}): {detail}")
-    return result
-
-
-def verify_public_github_repository(repo_url: str, local: dict[str, str]) -> dict[str, Any]:
-    parsed = urlparse(repo_url)
-    parts = [part for part in parsed.path.strip("/").removesuffix(".git").split("/") if part]
-    if len(parts) != 2:
-        raise GoalCupError("Could not resolve GitHub owner/repository from GOALCUP_REPO_URL")
-    owner, repository = parts
-    token = setting("GH_TOKEN", local)
-    if not token:
-        raise GoalCupError("GH_TOKEN is required to verify the public submission repository")
-    opener = _provider_opener(require_proxy=True)
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{owner}/{repository}",
-        headers={
-            "Authorization": "Bearer " + token,
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-        method="GET",
-    )
-    try:
-        with opener.open(request, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise GoalCupError(f"Could not verify the submission repository through HTTPS_PROXY: {type(exc).__name__}: {exc}") from exc
-    if payload.get("private") is not False or payload.get("visibility") not in {None, "public"}:
-        raise GoalCupError("Goal Cup submission repository must be public")
-    if payload.get("archived") or payload.get("disabled"):
-        raise GoalCupError("Submission repository must not be archived or disabled")
-    return {
-        "full_name": payload.get("full_name", f"{owner}/{repository}"),
-        "visibility": payload.get("visibility", "public"),
-        "default_branch": payload.get("default_branch"),
-        "archived": bool(payload.get("archived", False)),
-    }
-
-
-def verify_submission_completion(workspace: Path, local: dict[str, str]) -> dict[str, Any]:
-    goalcup = workspace / "GOALCUP.md"
-    license_file = workspace / "LICENSE"
-    for path in (goalcup, license_file):
-        if path.is_symlink() or not path.is_file() or not path.read_text(encoding="utf-8").strip():
-            raise GoalCupError(f"Required submission file is missing, empty or unsafe: {path.name}")
-    license_text = license_file.read_text(encoding="utf-8")[:8000]
-    if "MIT License" not in license_text and "SPDX-License-Identifier: MIT" not in license_text:
-        raise GoalCupError("Submission LICENSE must explicitly identify the MIT License")
-    status = _run_setup_git(workspace, ["git", "status", "--porcelain"], local).stdout.strip()
-    branch = _run_setup_git(workspace, ["git", "branch", "--show-current"], local).stdout.strip()
-    head = _run_setup_git(workspace, ["git", "rev-parse", "HEAD"], local).stdout.strip()
-    remote = _run_setup_git(workspace, ["git", "ls-remote", "origin", "refs/heads/main"], local).stdout.strip()
-    remote_sha = remote.split()[0] if remote else ""
-    if status:
-        raise GoalCupError("Submission cannot be marked completed while the Git worktree is dirty")
-    if branch != "main":
-        raise GoalCupError("Submission must be pushed from the main branch")
-    if not head or head != remote_sha:
-        raise GoalCupError("Local HEAD does not match origin/main; push the final commit before finishing")
-    return {
-        "goal_cup_md": "present",
-        "license": "MIT",
-        "branch": branch,
-        "head_sha": head,
-        "remote_sha": remote_sha,
-        "worktree_clean": True,
-    }
-
-
-def initialize_submission_repository(workspace: Path, repo_url: str, local: dict[str, str]) -> None:
-    token = setting("GH_TOKEN", local)
-    if not token:
-        raise GoalCupError("GH_TOKEN is required for the new submission repository; use a repository-scoped fine-grained token")
-    remote = _run_setup_git(workspace, ["git", "ls-remote", repo_url], local)
-    if remote.stdout.strip():
-        raise GoalCupError("The GitHub submission repository is not empty; create a new empty public repository")
-    ensure_submission_gitignore(workspace)
-    _run_setup_git(workspace, ["git", "init", "-b", "main"], local)
-    _run_setup_git(workspace, ["git", "config", "user.name", os.getenv("ASEE_GIT_NAME", "ASEE Autonomous Agent")], local)
-    _run_setup_git(workspace, ["git", "config", "user.email", os.getenv("ASEE_GIT_EMAIL", "asee-agent@users.noreply.github.com")], local)
-    _run_setup_git(workspace, ["git", "remote", "add", "origin", repo_url], local)
 
 
 def _provider_opener(require_proxy: bool) -> urllib.request.OpenerDirector:
