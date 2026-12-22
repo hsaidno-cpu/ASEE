@@ -495,6 +495,21 @@ ALLOWED_EXECUTABLES = {
 ALLOWED_GIT_SUBCOMMANDS = {"add", "status", "commit", "push", "log", "diff", "rev-parse", "branch", "remote", "ls-files", "show", "tag"}
 
 
+def _valid_git_config(argv: list[str]) -> bool:
+    args = argv[2:]
+    if len(args) == 2 and args[0] == "user.name":
+        return 1 <= len(args[1]) <= 100 and "\n" not in args[1] and "\r" not in args[1]
+    if len(args) == 2 and args[0] == "user.email":
+        return len(args[1]) <= 200 and "@" in args[1] and not any(ch.isspace() for ch in args[1])
+    if len(args) == 3 and args[0] in {"--replace-all", "--add"} and args[1] == "credential.https://github.com.helper":
+        helper = args[2]
+        if helper == "":
+            return args[0] == "--replace-all"
+        pattern = r'!f\(\) \{ echo username=x-access-token; echo "password=\$\(sed -n s/\^GH_TOKEN=//p "([^"]+\.env\.local)"\)"; \}; f'
+        return bool(re.fullmatch(pattern, helper))
+    return False
+
+
 def validate_command(argv: list[str]) -> tuple[str, str]:
     if not isinstance(argv, list) or not argv or len(argv) > 128:
         raise GoalCupError("argv must be a non-empty array with at most 128 arguments")
@@ -507,33 +522,74 @@ def validate_command(argv: list[str]) -> tuple[str, str]:
     if executable not in ALLOWED_EXECUTABLES:
         raise GoalCupError(f"Executable is not allowlisted: {executable}")
     subcommand = ""
+    if executable == "goalcup":
+        if len(argv) != 2 or argv[1] != "time-left":
+            raise GoalCupError("Only goalcup time-left is permitted inside the agent")
     if executable == "git":
         if len(argv) < 2:
             raise GoalCupError("Git subcommand is required")
         subcommand = argv[1].casefold()
         if subcommand not in ALLOWED_GIT_SUBCOMMANDS:
             raise GoalCupError(f"Git subcommand is not allowlisted: {subcommand}")
-        lowered = [arg.casefold() for arg in argv[2:]]
-        if any(
-            arg in {"-c", "--config-env", "--git-dir", "--work-tree", "--force", "-f", "--delete", "--mirror", "--all", "--tags", "--amend", "-D", "-d"}
-            or arg.startswith("--force")
-            for arg in lowered
-        ):
+        args = argv[2:]
+        lowered = [arg.casefold() for arg in args]
+        prohibited = {"-c", "--config-env", "--git-dir", "--work-tree", "--force", "-f", "--delete", "--mirror", "--tags", "--amend", "-D", "-d", "--no-verify", "--exec-path"}
+        if any(arg in prohibited or arg.startswith("--force") for arg in lowered):
             raise GoalCupError("Git command contains a prohibited override or destructive flag")
-        if subcommand == "push":
+        if any(arg == "-C" or arg.startswith("--git-dir") or arg.startswith("--work-tree") for arg in args):
+            raise GoalCupError("Git working-directory overrides are not allowed")
+        if subcommand == "init":
+            if args not in (["-b", "main"], ["--initial-branch=main"]):
+                raise GoalCupError("Only git init -b main is allowed")
+        elif subcommand == "branch":
+            if args not in (["-M", "main"], ["--show-current"], ["--list"]):
+                raise GoalCupError("Only switching to or inspecting the main branch is allowed")
+        elif subcommand == "config":
+            if not _valid_git_config(argv):
+                raise GoalCupError("Only Goal Cup user identity and .env.local credential-helper settings are permitted")
+        elif subcommand == "remote":
+            if len(args) == 3 and args[0] == "add" and args[1] == "origin":
+                validate_repo_url(args[2])
+            elif args == ["get-url", "origin"] or args == ["-v"]:
+                pass
+            else:
+                raise GoalCupError("Only adding the initial GitHub origin or inspecting it is permitted")
+        elif subcommand == "push":
             if "origin" not in lowered:
                 raise GoalCupError("Push must explicitly target the configured origin remote")
-            targets = [arg.casefold() for arg in argv[2:] if not arg.startswith("-") and arg.casefold() != "origin"]
+            targets = [arg.casefold() for arg in args if not arg.startswith("-") and arg.casefold() != "origin"]
             if any(target not in {"main", "head:main"} for target in targets):
                 raise GoalCupError("Only non-force pushes to origin/main are allowed")
+            if not targets:
+                raise GoalCupError("Push must explicitly target main")
             if any(item.startswith("http://") or item.startswith("https://") for item in lowered):
                 raise GoalCupError("Changing the configured Git remote is not allowed")
-        if subcommand == "remote" and any(arg.casefold() in {"add", "remove", "rm", "set-url", "rename"} for arg in argv[2:]):
-            raise GoalCupError("Changing the configured Git remote is not allowed")
-        if subcommand == "add" and any(is_sensitive_path(Path(arg)) for arg in argv[2:] if not arg.startswith("-")):
-            raise GoalCupError("Git add of a sensitive path is not allowed")
-        if any(arg == "-C" or arg.startswith("--git-dir") or arg.startswith("--work-tree") for arg in argv[2:]):
-            raise GoalCupError("Git working-directory overrides are not allowed")
+        elif subcommand == "add":
+            if not args or any(arg.startswith("-") and arg not in {"-A", "--all"} for arg in args):
+                raise GoalCupError("Only ordinary Git add operations are permitted; force-add is prohibited")
+            for arg in args:
+                if arg in {"-A", "--all", "."}:
+                    continue
+                if is_sensitive_path(Path(arg)) or arg.startswith("/") or ".." in Path(arg).parts or "\\" in arg:
+                    raise GoalCupError("Git add of a sensitive or non-workspace path is not allowed")
+        elif subcommand == "commit":
+            if len(args) != 2 or args[0] not in {"-m", "--message"} or not args[1].strip():
+                raise GoalCupError("Only git commit -m <message> is permitted")
+        elif subcommand == "ls-remote":
+            if args not in (["origin", "refs/heads/main"], ["origin"]):
+                raise GoalCupError("Only inspection of origin refs is permitted")
+        elif subcommand == "rev-parse":
+            if args not in (["HEAD"], ["--short", "HEAD"]):
+                raise GoalCupError("Only inspection of the current commit is permitted")
+        elif subcommand == "status":
+            if args not in ([], ["--porcelain"], ["--short"]):
+                raise GoalCupError("Only Git status inspection is permitted")
+        elif subcommand == "diff":
+            if any("env.local" in arg.casefold() or ".env" in arg.casefold() for arg in args):
+                raise GoalCupError("Diff inspection of credential files is prohibited")
+        elif subcommand == "log":
+            if any(arg.startswith("--") and arg not in {"--oneline", "--decorate", "--max-count=20"} for arg in args):
+                raise GoalCupError("Unsupported Git log option")
     return executable, subcommand
 
 
