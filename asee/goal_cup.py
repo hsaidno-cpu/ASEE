@@ -592,28 +592,6 @@ def validate_command(argv: list[str]) -> tuple[str, str]:
     return executable, subcommand
 
 
-def _command_env(workspace: Path, local: dict[str, str], executable: str, subcommand: str) -> dict[str, str]:
-    env: dict[str, str] = {}
-    for key in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
-        if key in os.environ:
-            env[key] = os.environ[key]
-    env["HOME"] = str(_private_runtime_home())
-    for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "GOALCUP_TIME_LEFT_FILE"):
-        value = os.environ.get(key)
-        if value:
-            env[key] = value
-    if executable == "git":
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["GIT_CONFIG_GLOBAL"] = os.devnull
-        hooks = _private_runtime_home() / "empty-hooks"
-        hooks.mkdir(parents=True, exist_ok=True)
-        entries = [("core.hooksPath", str(hooks)), ("protocol.file.allow", "never")]
-        env["GIT_CONFIG_COUNT"] = str(len(entries))
-        for index, (key, value) in enumerate(entries):
-            env[f"GIT_CONFIG_KEY_{index}"] = key
-            env[f"GIT_CONFIG_VALUE_{index}"] = value
-    return env
 
 
 def run_workspace_command(workspace: Path, argv: list[str], timeout_seconds: int, local: dict[str, str]) -> dict[str, Any]:
