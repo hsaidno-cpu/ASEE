@@ -26,7 +26,6 @@ from .path_policy import IGNORED_DIRECTORY_NAMES, is_sensitive_path, normalize_r
 
 AGENT_ID = "asee-root"
 PUBLIC_SOURCE = "https://github.com/hsaidno-cpu/ASEE"
-PROMPT_TERMINATOR = "<<<END_PROMPT>>>"
 MAX_PROMPT_CHARS = 4000
 MAX_FILE_BYTES = 500_000
 MAX_TOOL_OUTPUT_CHARS = 24_000
@@ -143,8 +142,9 @@ class TraceWriter:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.session_id = session_id
         self.secrets = secrets
-        self.path = self.directory / "asee-homemade-agent.jsonl"
-        self.path.touch(mode=0o600, exist_ok=True)
+        self.path = self.directory / f"asee-{session_id}.jsonl"
+        if not self.path.exists():
+            self.path.touch(mode=0o600, exist_ok=False)
         try:
             self.path.chmod(0o600)
         except OSError:
@@ -153,10 +153,10 @@ class TraceWriter:
     def append(self, event_type: str, **payload: Any) -> None:
         record = {
             "schema_version": "1.0",
-            "recorded_at": utc_now(),
-            "agent_id": AGENT_ID,
+            "ts": utc_now(),
+            "agent": AGENT_ID,
             "session_id": self.session_id,
-            "event_type": event_type,
+            "type": event_type,
             **payload,
         }
         encoded = json.dumps(_safe_text(record, self.secrets), ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
@@ -178,7 +178,7 @@ class SessionStore:
             pass
         self.latest_path = self.directory / "latest-session"
 
-    def create(self, workspace: Path, repository_url: str, initial_prompt: str, duration_seconds: int) -> dict[str, Any]:
+    def create(self, workspace: Path, repository_url: str | None, initial_prompt: str, duration_seconds: int) -> dict[str, Any]:
         session_id = uuid.uuid4().hex
         now = time.time()
         session = {
@@ -189,6 +189,7 @@ class SessionStore:
             "engine_version": __version__,
             "workspace": str(workspace.resolve()),
             "repository_url": repository_url,
+            "practice_mode": repository_url is None,
             "created_at": now,
             "updated_at": now,
             "duration_seconds": duration_seconds,
@@ -226,38 +227,6 @@ class SessionStore:
         except OSError:
             pass
 
-    def stash_workspace_secrets(self, workspace: Path, session: dict[str, Any]) -> dict[str, str]:
-        source = workspace / ".env.local"
-        if not source.exists():
-            return {}
-        if source.is_symlink() or not source.is_file():
-            raise GoalCupError(".env.local must be a regular file before credentials can be staged")
-        secret_dir = self.directory / "secrets"
-        secret_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            secret_dir.chmod(0o700)
-        except OSError:
-            pass
-        destination = secret_dir / f"{session['session_id']}.env"
-        os.replace(source, destination)
-        try:
-            destination.chmod(0o600)
-        except OSError:
-            pass
-        session["secret_file"] = str(destination.resolve())
-        self.save(session)
-        return _load_env_file(destination)
-
-    def load_secrets(self, session: dict[str, Any]) -> dict[str, str]:
-        reference = session.get("secret_file")
-        if not reference:
-            return {}
-        secret_dir = (self.directory / "secrets").resolve()
-        path = Path(str(reference)).resolve()
-        if path.parent != secret_dir or path.is_symlink() or not path.is_file():
-            raise GoalCupError("Session secret reference is outside the protected session secret directory")
-        return _load_env_file(path)
-
     def load_latest(self, workspace: Path) -> dict[str, Any]:
         if not self.latest_path.exists():
             raise GoalCupError("No resumable ASEE session exists in the selected session directory")
@@ -275,47 +244,56 @@ class SessionStore:
         return session
 
 
-def system_prompt() -> str:
-    return (
+def system_prompt(practice_mode: bool) -> str:
+    common = (
         "You are ASEE, one autonomous root coding agent. You are not a wrapper around another coding harness. "
         "Use only the tools supplied in this session; do not spawn external agents or delegate to another model or harness. "
-        "The only human instruction after the first prompt will be the literal text 'keep going'. Treat it as permission to continue "
-        "the same objective, not as a new specification. Build the requested product from the empty repository in this workspace. "
-        "Inspect before editing, write working software, run real tests, repair failures, and commit/push useful progress to the configured "
-        "GitHub origin/main using ordinary non-force pushes. Never use force-push, delete remote history, or change the remote. "
-        "Create a root GOALCUP.md describing the product goal and operating instructions, and include an MIT LICENSE in the submission. "
-        "Do not read, print, infer, or attempt to access credentials, environment secrets, the home directory, files outside the workspace, "
-        ".git internals, or ASEE session/trace state. Do not create hidden side channels. Do not claim success without command output. "
-        "All model calls and tool calls are recorded. Do not weaken tests to manufacture a pass. Preserve project value; prefer refactoring, "
-        "migration, and explicit deprecation over destructive deletion. When the product is genuinely complete, run its tests and call finish_run "
-        "with a concise evidence summary. If blocked, explain the concrete blocker and call finish_run with status blocked."
+        "The first user message is one complete paste. If it contains a Goal Cup push block, follow those instructions exactly. "
+        "Never print, read, move, delete, overwrite, or commit .env.local. Never print or expose GH_TOKEN or any credential. "
+        "For GitHub authentication, use only the credential helper specified in the push block; do not put credentials in a remote URL, "
+        "a file, a Git setting or command output. Do not replace or remove the configured helper. "
+        "Commit and push useful progress to origin/main often using ordinary non-force pushes. Never force-push, delete remote history, "
+        "change the remote, or push another branch. Use the MIT License and create a root GOALCUP.md with product intent, setup, usage, "
+        "and verified capabilities. Inspect before editing, build working software, run real tests, repair failures and preserve evidence. "
+        "Do not weaken tests to manufacture a pass. Do not read or write outside the product workspace except normal installed tools and "
+        "the Goal Cup trace/session directory. Never inspect .git internals or the Goal Cup trace/session files. "
+        "Do not claim a test passed without command output. After the initial message, no human can provide technical help; continue "
+        "autonomously and interpret a later human message 'keep going' only as continuation of this same objective. "
+        "All model requests must traverse HTTPS_PROXY. Do not alter the provider base URL or bypass the recorder. "
+        "When the product is genuinely complete, run tests and call finish_run with a concise evidence summary. "
+        "If blocked, explain the concrete blocker and call finish_run with status blocked."
+    )
+    if practice_mode:
+        return common + (
+            " This is a Goal Cup practice run: there is no submission repository or GitHub token. Do not initialize Git, configure a remote, "
+            "or attempt to push. Build and test only inside this temporary workspace, and exercise the complete read/write/command/tool flow."
+        )
+    return common + (
+        " This is a competition/dry-run submission. The first message begins with 'Push to https://github.com/OWNER/REPOSITORY' and contains "
+        "the complete Git initialization, credential-helper and push instructions. Execute those instructions through the Git tool before "
+        "building. The target repository is new and empty; the only judged branch is main. Never perform product work outside this workspace."
     )
 
 
-def _load_env_file(path: Path) -> dict[str, str]:
-    allowed = {"ASEE_API_KEY", "ASEE_API_BASE_URL", "ASEE_MODEL", "GH_TOKEN", "GOALCUP_REPO_URL"}
-    values: dict[str, str] = {}
-    if not path.exists() or path.is_symlink() or not path.is_file():
-        return values
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, value = stripped.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip("\"'")
-        if key in allowed and value:
-            values[key] = value
-    return values
+def setting(name: str, default: str | None = None) -> str | None:
+    return os.environ.get(name) or default
 
 
-def load_local_env(workspace: Path) -> dict[str, str]:
-    """Read approved settings before moving .env.local outside the product workspace."""
-    return _load_env_file(workspace / ".env.local")
+def extract_submission_url(initial_message: str) -> str | None:
+    match = re.search(r"(?m)^\s*Push to\s+(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*$", initial_message)
+    if not match:
+        match = re.search(r"(?m)^\s*git remote add origin\s+(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?)\s*$", initial_message)
+    return validate_repo_url(match.group(1)) if match else None
 
 
-def setting(name: str, local: dict[str, str], default: str | None = None) -> str | None:
-    return os.environ.get(name) or local.get(name) or default
+def validate_prompt_length(initial_message: str, submission_url: str | None) -> None:
+    if submission_url is None:
+        prompt_text = initial_message
+    else:
+        push_line = re.search(r"(?m)^\s*Push your work to main often\b.*$", initial_message)
+        prompt_text = initial_message[push_line.end():].lstrip() if push_line else initial_message
+    if len(prompt_text) > MAX_PROMPT_CHARS:
+        raise GoalCupError(f"The direct Goal Cup prompt exceeds {MAX_PROMPT_CHARS} characters")
 
 
 def validate_repo_url(value: str) -> str:
