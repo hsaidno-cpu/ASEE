@@ -226,6 +226,38 @@ class SessionStore:
         except OSError:
             pass
 
+    def stash_workspace_secrets(self, workspace: Path, session: dict[str, Any]) -> dict[str, str]:
+        source = workspace / ".env.local"
+        if not source.exists():
+            return {}
+        if source.is_symlink() or not source.is_file():
+            raise GoalCupError(".env.local must be a regular file before credentials can be staged")
+        secret_dir = self.directory / "secrets"
+        secret_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            secret_dir.chmod(0o700)
+        except OSError:
+            pass
+        destination = secret_dir / f"{session['session_id']}.env"
+        os.replace(source, destination)
+        try:
+            destination.chmod(0o600)
+        except OSError:
+            pass
+        session["secret_file"] = str(destination.resolve())
+        self.save(session)
+        return _load_env_file(destination)
+
+    def load_secrets(self, session: dict[str, Any]) -> dict[str, str]:
+        reference = session.get("secret_file")
+        if not reference:
+            return {}
+        secret_dir = (self.directory / "secrets").resolve()
+        path = Path(str(reference)).resolve()
+        if path.parent != secret_dir or path.is_symlink() or not path.is_file():
+            raise GoalCupError("Session secret reference is outside the protected session secret directory")
+        return _load_env_file(path)
+
     def load_latest(self, workspace: Path) -> dict[str, Any]:
         if not self.latest_path.exists():
             raise GoalCupError("No resumable ASEE session exists in the selected session directory")
@@ -260,9 +292,7 @@ def system_prompt() -> str:
     )
 
 
-def load_local_env(workspace: Path) -> dict[str, str]:
-    """Read only approved runtime settings from a local untracked .env.local file."""
-    path = workspace / ".env.local"
+def _load_env_file(path: Path) -> dict[str, str]:
     allowed = {"ASEE_API_KEY", "ASEE_API_BASE_URL", "ASEE_MODEL", "GH_TOKEN", "GOALCUP_REPO_URL"}
     values: dict[str, str] = {}
     if not path.exists() or path.is_symlink() or not path.is_file():
@@ -277,6 +307,11 @@ def load_local_env(workspace: Path) -> dict[str, str]:
         if key in allowed and value:
             values[key] = value
     return values
+
+
+def load_local_env(workspace: Path) -> dict[str, str]:
+    """Read approved settings before moving .env.local outside the product workspace."""
+    return _load_env_file(workspace / ".env.local")
 
 
 def setting(name: str, local: dict[str, str], default: str | None = None) -> str | None:
@@ -368,11 +403,77 @@ def _run_setup_git(workspace: Path, argv: list[str], local: dict[str, str]) -> s
     return result
 
 
+def verify_public_github_repository(repo_url: str, local: dict[str, str]) -> dict[str, Any]:
+    parsed = urlparse(repo_url)
+    parts = [part for part in parsed.path.strip("/").removesuffix(".git").split("/") if part]
+    if len(parts) != 2:
+        raise GoalCupError("Could not resolve GitHub owner/repository from GOALCUP_REPO_URL")
+    owner, repository = parts
+    token = setting("GH_TOKEN", local)
+    if not token:
+        raise GoalCupError("GH_TOKEN is required to verify the public submission repository")
+    opener = _provider_opener(require_proxy=True)
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{owner}/{repository}",
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="GET",
+    )
+    try:
+        with opener.open(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise GoalCupError(f"Could not verify the submission repository through HTTPS_PROXY: {type(exc).__name__}: {exc}") from exc
+    if payload.get("private") is not False or payload.get("visibility") not in {None, "public"}:
+        raise GoalCupError("Goal Cup submission repository must be public")
+    if payload.get("archived") or payload.get("disabled"):
+        raise GoalCupError("Submission repository must not be archived or disabled")
+    return {
+        "full_name": payload.get("full_name", f"{owner}/{repository}"),
+        "visibility": payload.get("visibility", "public"),
+        "default_branch": payload.get("default_branch"),
+        "archived": bool(payload.get("archived", False)),
+    }
+
+
+def verify_submission_completion(workspace: Path, local: dict[str, str]) -> dict[str, Any]:
+    goalcup = workspace / "GOALCUP.md"
+    license_file = workspace / "LICENSE"
+    for path in (goalcup, license_file):
+        if path.is_symlink() or not path.is_file() or not path.read_text(encoding="utf-8").strip():
+            raise GoalCupError(f"Required submission file is missing, empty or unsafe: {path.name}")
+    license_text = license_file.read_text(encoding="utf-8")[:8000]
+    if "MIT License" not in license_text and "SPDX-License-Identifier: MIT" not in license_text:
+        raise GoalCupError("Submission LICENSE must explicitly identify the MIT License")
+    status = _run_setup_git(workspace, ["git", "status", "--porcelain"], local).stdout.strip()
+    branch = _run_setup_git(workspace, ["git", "branch", "--show-current"], local).stdout.strip()
+    head = _run_setup_git(workspace, ["git", "rev-parse", "HEAD"], local).stdout.strip()
+    remote = _run_setup_git(workspace, ["git", "ls-remote", "origin", "refs/heads/main"], local).stdout.strip()
+    remote_sha = remote.split()[0] if remote else ""
+    if status:
+        raise GoalCupError("Submission cannot be marked completed while the Git worktree is dirty")
+    if branch != "main":
+        raise GoalCupError("Submission must be pushed from the main branch")
+    if not head or head != remote_sha:
+        raise GoalCupError("Local HEAD does not match origin/main; push the final commit before finishing")
+    return {
+        "goal_cup_md": "present",
+        "license": "MIT",
+        "branch": branch,
+        "head_sha": head,
+        "remote_sha": remote_sha,
+        "worktree_clean": True,
+    }
+
+
 def initialize_submission_repository(workspace: Path, repo_url: str, local: dict[str, str]) -> None:
     token = setting("GH_TOKEN", local)
     if not token:
         raise GoalCupError("GH_TOKEN is required for the new submission repository; use a repository-scoped fine-grained token")
-    remote = _run_setup_git(workspace, ["git", "ls-remote", "--heads", repo_url], local)
+    remote = _run_setup_git(workspace, ["git", "ls-remote", repo_url], local)
     if remote.stdout.strip():
         raise GoalCupError("The GitHub submission repository is not empty; create a new empty public repository")
     ensure_submission_gitignore(workspace)
@@ -639,8 +740,15 @@ def execute_tool(name: str, arguments: dict[str, Any], workspace: Path, local: d
         if type(timeout) is not int or not 1 <= timeout <= MAX_COMMAND_TIMEOUT:
             raise GoalCupError("timeout_seconds must be an integer from 1 to 600")
         result = run_workspace_command(workspace, argv, timeout, local)
-        if _is_test_command(argv) and result.get("exit_code") == 0 and not result.get("timed_out"):
-            session["tests_run"] = int(session.get("tests_run", 0)) + 1
+        if _is_test_command(argv):
+            session.setdefault("test_evidence", []).append({
+                "argv": argv,
+                "exit_code": result.get("exit_code"),
+                "timed_out": result.get("timed_out", False),
+                "recorded_at": utc_now(),
+            })
+            if result.get("exit_code") == 0 and not result.get("timed_out"):
+                session["tests_run"] = int(session.get("tests_run", 0)) + 1
         return result
     if name == "finish_run":
         status = arguments.get("status")
@@ -649,8 +757,9 @@ def execute_tool(name: str, arguments: dict[str, Any], workspace: Path, local: d
         if status not in {"completed", "blocked"} or not summary or not evidence:
             raise GoalCupError("finish_run requires status, summary, and tests_and_evidence")
         if status == "completed" and int(session.get("tests_run", 0)) < 1:
-            raise GoalCupError("Completion refused: run at least one real test command before finishing")
-        session["finish"] = {"status": status, "summary": summary, "tests_and_evidence": evidence, "recorded_at": utc_now()}
+            raise GoalCupError("Completion refused: run at least one successful real test command before finishing")
+        submission = verify_submission_completion(workspace, local) if status == "completed" else None
+        session["finish"] = {"status": status, "summary": summary, "tests_and_evidence": evidence, "submission_verification": submission, "recorded_at": utc_now()}
         session["status"] = "completed" if status == "completed" else "blocked"
         return {"accepted": True, "finish": session["finish"]}
     raise GoalCupError(f"Unknown tool: {name}")
@@ -853,6 +962,7 @@ def run_cli(args: argparse.Namespace) -> int:
     store = SessionStore(session_dir)
     if args.resume:
         session = store.load_latest(workspace)
+        local = {**store.load_secrets(session), **local}
         read_continue_input()
         session["status"] = "active"
         session["messages"].append({"role": "user", "content": "keep going"})
@@ -885,13 +995,17 @@ def run_cli(args: argparse.Namespace) -> int:
         )
         preflight_trace = TraceWriter(Path(trace_dir), "preflight", secrets=secret_values)
         validate_fresh_workspace(workspace)
+        repo_info = verify_public_github_repository(repo_url, local)
+        preflight_trace.append("submission_repository_verified", repository=repo_info)
         initialize_submission_repository(workspace, repo_url, local)
         duration = int(os.environ.get("ASEE_RUN_DURATION_SECONDS", str(MAX_RUN_SECONDS)))
         if duration < 60 or duration > MAX_RUN_SECONDS:
             raise GoalCupError(f"ASEE_RUN_DURATION_SECONDS must be between 60 and {MAX_RUN_SECONDS}")
         session = store.create(workspace, repo_url, prompt, duration)
+        moved_settings = store.stash_workspace_secrets(workspace, session)
+        local.update(moved_settings)
         trace = TraceWriter(Path(trace_dir), session["session_id"], secrets=secret_values)
-        trace.append("session_started", repository_url=repo_url, workspace=str(workspace), duration_seconds=duration, prompt_characters=len(prompt))
+        trace.append("session_started", repository_url=repo_url, workspace=str(workspace), duration_seconds=duration, prompt_characters=len(prompt), local_secrets_relocated=bool(moved_settings))
         preflight_trace.append("preflight_passed", repository_url=repo_url, workspace=str(workspace))
     result = run_agent(session, workspace, local, trace, store)
     print(json.dumps(result, ensure_ascii=False, indent=2))
