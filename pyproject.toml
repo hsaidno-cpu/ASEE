@@ -16,7 +16,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
 ]
-dependencies = []
+dependencies = ["prompt_toolkit>=3.0.50,<4"]
 
 [project.scripts]
 asee = "asee.cli:main"
