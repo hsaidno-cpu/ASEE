@@ -165,6 +165,34 @@ class GoalCupPromptTests(unittest.TestCase):
 
 
 class GoalCupWorkspaceTests(unittest.TestCase):
+    def test_competition_workspace_requires_exact_env_ignore_rule(self):
+        from asee.goal_cup import validate_submission_secret_ignore
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            (workspace / ".env.local").write_text("GH_TOKEN=not-read-by-agent\n", encoding="utf-8")
+            (workspace / ".gitignore").write_text(".env.local\n", encoding="utf-8")
+            with self.assertRaises(GoalCupError):
+                validate_submission_secret_ignore(workspace)
+            (workspace / ".gitignore").write_text(".env*\n", encoding="utf-8")
+            validate_submission_secret_ignore(workspace)
+            self.assertTrue((workspace / ".env.local").is_file())
+
+    def test_competition_workspace_rejects_symlinked_env_or_gitignore(self):
+        from asee.goal_cup import validate_submission_secret_ignore
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / ".gitignore").write_text(".env*\n", encoding="utf-8")
+            secret = root / "secret.env"
+            secret.write_text("GH_TOKEN=secret\n", encoding="utf-8")
+            try:
+                (workspace / ".env.local").symlink_to(secret)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlink creation unavailable on this platform")
+            with self.assertRaises(GoalCupError):
+                validate_submission_secret_ignore(workspace)
+
     def test_fresh_empty_workspace_accepts_goal_cup_environment_files_without_reading_them(self):
         with tempfile.TemporaryDirectory() as temp:
             workspace = Path(temp)
