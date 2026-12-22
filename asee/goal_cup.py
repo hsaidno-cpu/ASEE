@@ -322,7 +322,7 @@ def validate_fresh_workspace(workspace: Path) -> None:
             continue
         unexpected.append(item.name)
     if unexpected:
-        raise GoalCupError("Submission workspace is not empty; unexpected entries: " + ", ".join(sorted(unexpected)[:20]))
+        raise GoalCupError("Submission workspace is not empty; unexpected entries: " + ", ".join(sorted(unexpected)[:20]))NaN
 
 
 def _private_runtime_home() -> Path:
@@ -982,9 +982,7 @@ def run_cli(args: argparse.Namespace) -> int:
             validate_prompt_length(first_message, submission_url)
             practice_mode = submission_url is None
             if not practice_mode:
-                token_file = workspace / ".env.local"
-                if token_file.is_symlink() or not token_file.is_file():
-                    raise GoalCupError("Competition run requires the intact .env.local credential file supplied by the participant; ASEE will not read or alter it")
+                validate_submission_secret_ignore(workspace)
             api_key = setting("ASEE_API_KEY")
             base_url = setting("ASEE_API_BASE_URL", "https://api.openai.com/v1")
             model_name = setting("ASEE_MODEL", "gpt-4.1-mini")
