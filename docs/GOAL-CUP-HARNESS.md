@@ -1,78 +1,146 @@
 # Goal Cup homemade-agent harness: preparation and qualification
 
-**Current status: PREPARATION-ONLY, NOT ENTRY-READY (22 December 2026).**
+**Status: PREPARATION-ONLY, NOT ENTRY-READY.**
 
-This document separates adapter implementation from competition qualification. It is not an interpretation that overrides the current official rules or the Goal Cup Proxy documentation. Recheck both before launch because the official rules page has been published as a draft.
+This document describes ASEE's custom agent loop against the Goal Cup Proxy contract. The official edition rules and Proxy release remain authoritative; re-check them before a competition start because the published rules have been marked as a draft.
 
-## Architecture
+## 1. Architecture
 
-The competition executable is homemade-agent, installed from the ASEE Python package. ASEE is the single root agent. The custom loop calls an OpenAI-compatible chat-completions endpoint with tool calling; it does not wrap another coding harness and does not create subagents.
+ASEE is the root coding agent, not a skills-only package and not a wrapper around Claude Code, Codex or another harness. Its Python package installs the command:
 
-Tools exposed to the model are deliberately small:
+    homemade-agent
 
-- list_files, read_file, and write_file operate only on workspace-relative product files.
-- run_command accepts argv arrays, never a shell command string, and applies an executable/subcommand allowlist, a timeout, a clean environment, and bounded output.
-- finish_run terminates only after a successful test command has been observed. A completed status additionally requires non-empty root GOALCUP.md, MIT LICENSE, clean `main` worktree, and local HEAD equal to remote `origin/main`.
+The Goal Cup Proxy already includes the \`homemade\` connector. No extra connector is needed. The root agent makes OpenAI-compatible chat-completions requests with tool calling. It exposes a small tool surface:
 
-The agent can commit and push ordinary updates to the configured origin/main; force pushes, remote mutation, Git hook execution, and ambient credentials are blocked by the adapter policy. Product command subprocesses do not receive ASEE_API_KEY or GH_TOKEN. Git authentication is injected only into Git subprocess configuration for GitHub HTTPS operations.
+- \`list_files\`, \`read_file\`, \`write_file\`: workspace-relative product file operations.
+- \`run_command\`: bounded argv command execution, no arbitrary shell string.
+- \`finish_run\`: explicit completion/block status. Competition completion requires a successful test command, root \`GOALCUP.md\`, MIT license, clean \`main\`, and local HEAD exactly equal to the remote \`origin/main\`. Practice completion does not require submission files or a Git remote.
 
-## Recording and recovery contract
+The agent is one root agent and does not launch a second harness or outside agent. Subagents are not implemented in this first adapter.
 
-Each model request/response is written as one JSONL model_call event, and each model tool invocation/result is written as one JSONL tool_call event in GOALCUP_TRACE_DIR. The records include event time, session/agent identity, call IDs, request or tool arguments, result, timing, provider/model, and token usage when provided. Known key values and common token forms are redacted.
+## 2. Official connector contract
 
-The local session file is stored outside the submission workspace. The `.env.local` file is moved into a private session secrets directory (mode 0700/0600 where supported) before the first model call; the product subprocess environment does not receive provider or Git tokens. The session file records the original prompt, full conversation, counters, run start time and status, and is atomically replaced after each message/tool result. homemade-agent --continue reloads the latest session, accepts only keep going, appends it to the conversation and resumes against the original 168-hour deadline.
+The bundled connector starts \`homemade-agent\` with no arguments in the project folder and sets \`GOALCUP_TRACE_DIR\` to the homemade harness home trace directory. It invokes \`homemade-agent --continue\` for recovery. It also owns the HTTPS recording proxy and CA environment.
 
-The provider client constructs an explicit HTTPS proxy handler from HTTPS_PROXY and loads trust roots from SSL_CERT_FILE or REQUESTS_CA_BUNDLE. Goal Cup mode fails closed when the proxy is not configured or trace directory is unavailable. The adapter must not be configured to bypass the official recorder.
+### Version identity
 
-## Workspace and repository
+\`homemade-agent --version\` emits one line:
 
-Before a first run, the workspace must not already be a Git repository and may contain only .gitignore, .DS_Store, and untracked .env* files. The configured GitHub repository must already exist, be public, and contain no branches. Set:
+    ASEE <version>+<7-char-source-sha> github.com/hsaidno-cpu/ASEE
 
-- GOALCUP_REPO_URL: the new empty GitHub submission repository URL.
-- GH_TOKEN: a repository-scoped fine-grained token with only the required repository contents/workflow permissions and expiry set by the participant.
-- ASEE_API_KEY, ASEE_API_BASE_URL, ASEE_MODEL: provider configuration.
-- HTTPS_PROXY, SSL_CERT_FILE or REQUESTS_CA_BUNDLE: official Goal Cup Proxy transport and CA trust.
-- GOALCUP_TRACE_DIR: official Proxy trace directory.
-- ASEE_SESSION_DIR: optional external session directory.
-- ASEE_RUN_DURATION_SECONDS: run duration; maximum 604,800 seconds.
-- ASEE_MAX_MODEL_CALLS, ASEE_MAX_TOOL_CALLS, ASEE_MODEL_TIMEOUT_SECONDS: hard runtime call/time limits.
+It must remain at or below 64 characters, return quickly, and make no model call or file write. The short SHA is resolved from the installed source checkout, with the VCS install metadata as fallback. A source install without either VCS reference reports \`unknown\` and does not meet the strict identity gate.
 
-The agent will initialize Git and bind origin to GOALCUP_REPO_URL. It refuses a repository that already has remote branches. Do not reuse hsaidno-cpu/ASEE as the submission product.
+### Initial prompt
 
-For an interactive initial prompt, paste the single prompt and add a line containing <<<END_PROMPT>>> to submit. The prompt must be no longer than 4,000 characters. Later, use homemade-agent --continue and type exactly keep going.
+Goal Cup opens the harness interactively and the participant pastes one complete first message. For a competition run, the message consists of a Proxy-generated push block, a blank line, then the participant's actual product prompt. The adapter uses \`prompt_toolkit\` bracketed-paste support to preserve the multiline paste as one message. There is no custom terminator.
 
-## Qualification matrix
+The 4,000-character limit applies to the direct product prompt, excluding the push block. ASEE extracts the repository URL from the block but does not silently invent a repository or credential setup.
 
-| Gate | Evidence required | Status at this baseline |
+### Continue and crash recovery
+
+Goal Cup may invoke the executable with \`--continue\`. In a recovery case after a short failed resume, it may instead restart with no arguments and the first message will be exactly \`keep going\`. ASEE recognizes both paths and reloads the original session in the same harness home. No new objective is created. The only permitted follow-up message after the first prompt is exactly \`keep going\`.
+
+The conversation/session state is kept under the isolated homemade connector home, outside the product workspace. Each new session gets a unique JSONL file. Resuming a session appends to that same trace file; it never appends a new run to a previous run's trace.
+
+## 3. Recording contract
+
+For every model request/response, ASEE writes one JSONL \`model_call\` event. For every model-issued tool invocation and its result, it writes one JSONL \`tool_call\` event. Each line includes a timestamp (\`ts\`), agent id (\`agent\`), session id, event type (\`type\`), call IDs, provider/model identity, request/result, duration and usage if the provider returns it.
+
+The trace directory is controlled by Goal Cup and its native-file pattern records \`**/*.jsonl\`. The adapter must not create the directory elsewhere, change provider base URLs to avoid the proxy, or rely on a fake local recorder. It also maintains its own JSON session for recovery; that state does not replace Goal Cup's official network record.
+
+Known secret-shaped values, including GitHub fine-grained token prefixes and bearer headers, are masked before ASEE writes its own trace. Goal Cup also applies its own masking. The agent's operating prompt expressly prohibits exposing credentials.
+
+## 4. Credentials and the official Git push block
+
+A competition repository is created by the participant before start: public, empty, and with no README, license, or \`.gitignore\`. The project workspace must be new and outside any Git repository. For a real submission, \`.env.local\` contains the participant's repository-scoped \`GH_TOKEN\`; \`.gitignore\` must cover \`.env*\`.
+
+The first message includes the exact push block generated by Goal Cup. It instructs the agent to:
+
+1. initialize Git on \`main\`;
+2. set the Git user name/email to Goal Cup's values;
+3. clear the existing GitHub credential helper and install the prescribed helper that reads \`GH_TOKEN\` from \`.env.local\`;
+4. add the provided \`origin\` URL;
+5. commit and push to \`main\` frequently.
+
+ASEE's command policy allows only those expected Git bootstrap/settings operations and routine main-branch operations. It rejects force-push, branch push, remote mutation, force-add and other destructive overrides.
+
+**The agent must never read, print, move, delete, overwrite or commit \`.env.local\`.** It must not put the token in a remote URL, another file, command output or another Git setting. It relies on the credential helper exactly as the official push block defines it. ASEE does not parse \`.env.local\`, transfer it into its own session store, or inject its secret into product subprocesses.
+
+The judged ref is the last push to the repository's default branch before the server deadline. Only \`main\` is considered; a PR or another branch is not a submission.
+
+## 5. Practice mode versus competition mode
+
+### Practice
+
+Run the official setup, then launch from a genuinely empty temporary folder:
+
+    goalcup setup --harness homemade --yes
+    mkdir -p /tmp/asee-practice
+    cd /tmp/asee-practice
+    goalcup start --practice
+
+A practice run needs no GitHub repository and no GitHub token. ASEE detects the absence of the push block and runs in practice mode: it does not initialize Git, create a remote or attempt a push. Goal Cup practice runs are short (the current participant guide describes an approximately ten-minute run) and unlimited; they are separate from a competition run.
+
+### Competition
+
+For an actual run, create the new empty public repository and scoped token as prescribed by the current participant guide. Start from a fresh project folder containing only the allowed \`.gitignore\`, \`.env.local\` and optional \`.DS_Store\`. Then use Goal Cup's competition command with the selected repository and prompt file. Goal Cup, not ASEE, composes and sends the initial push block.
+
+The server starts the official 168-hour clock when it opens the run. Goal Cup enforces the deadline and seals the run. ASEE's local session timer is only a defensive bound; it is not the official clock.
+
+## 6. Provider transport and runtime limits
+
+The provider key and optional model/base URL are supplied as environment variables before starting Goal Cup:
+
+- \`ASEE_API_KEY\`
+- \`ASEE_API_BASE_URL\` (optional; defaults to an OpenAI-compatible HTTPS endpoint)
+- \`ASEE_MODEL\` (optional; default model is configurable)
+
+Goal Cup supplies \`HTTPS_PROXY\`, \`SSL_CERT_FILE\`, \`REQUESTS_CA_BUNDLE\` or \`NODE_EXTRA_CA_CERTS\`, \`NO_PROXY\` and other connector-owned variables. ASEE explicitly uses the HTTPS proxy for every model request and fails closed if the proxy is absent. It does not use \`HTTP_PROXY\`; Goal Cup removes that variable by design.
+
+Local ceilings are configurable:
+
+- \`ASEE_MAX_MODEL_CALLS\`
+- \`ASEE_MAX_TOOL_CALLS\`
+- \`ASEE_MODEL_TIMEOUT_SECONDS\`
+- \`ASEE_RUN_DURATION_SECONDS\`
+
+They are safety backstops, not billing guarantees. Set a provider-side spend/usage ceiling before the run. Token usage is captured only when the model endpoint returns it.
+
+## 7. Qualification matrix
+
+| Gate | Required evidence | Current status |
 |---|---|---|
-| Executable identity | homemade-agent --version, one line, <=64 characters, source identity | Implemented; CI check pending |
-| Interactive first prompt | Multi-line prompt accepted as one initial message; <=4,000 characters | Implemented with explicit terminator; practice verification pending |
-| Continue contract | --continue reloads same session and accepts only keep going | Unit test included; official practice pending |
-| Provider transport | Actual provider request demonstrably traverses official HTTPS_PROXY; CA verified | Not verified |
-| JSONL recorder | Actual model/tool events appear in Proxy session trace and are readable by official tooling | Local writer implemented; Proxy read-back not verified |
-| Long run | Hands-off execution within 168-hour window; restart/recovery preserves state and deadline | Not verified |
-| Fresh product repo | New empty public repo; root agent creates product from zero | Not started |
-| Security isolation | Disposable least-privilege sandbox, process/network/resource controls, secrets excluded | Not implemented by current adapter |
-| Cost ceiling | Provider-side spend limit plus locally enforced call/token ceilings | Provider-side cap not verified |
-| Competition compliance | Re-read current edition rules, supported harness setup and recorded practice run | Not verified |
+| \`homemade-agent\` executable | Installed on PATH, own root loop | Implemented; CI validation pending |
+| Version identity | One line, <=64 chars, version + source SHA + public URL | Implemented; CI validation pending |
+| Multiline initial paste | One paste becomes one user message | Implemented with prompt_toolkit; interactive practice pending |
+| Continue/recovery | Both \`--continue\` and no-argument + \`keep going\` resume the same session | Contract implemented; crash rehearsal pending |
+| Model/tool trace | Every request and tool result appears in JSONL under Proxy's trace directory | Local writer implemented; official Proxy read-back pending |
+| Proxy transport | Real provider request is recorded by the official HTTPS proxy | Not verified |
+| Practice behavior | 10-minute recorded run, model requests, tool use and no user intervention | Not run |
+| Fresh submission | New empty public repo and empty workspace; product source built after initial prompt | Not started |
+| Competition credential behavior | Push block works and \`.env.local\` remains intact/private | Contract tests only |
+| OS isolation | Disposable least-privilege VM/container, filesystem/network/process/resource controls | Not implemented by adapter |
+| Cost controls | Provider-side spend cap and local runtime ceilings | Not verified |
+| 168-hour reliability | Hands-off long run, interruptions and recovery, final remote branch evidence | Not verified |
 
-## Required practice sequence
+## 8. Required practice and acceptance sequence
 
-1. Use a disposable VM/container, not the normal user profile. Mount only the empty product workspace and approved tools. Deny access to unrelated repositories, home credentials, SSH/GPG keys, and host control sockets.
-2. Set a short practice duration and strict provider-side budget. Confirm the exact model/provider and all credentials before launch.
-3. Start the official Goal Cup Proxy using its latest supported release and homemade harness registration. Do not substitute a local fake proxy for the official recorder.
-4. Run homemade-agent --version; verify the one-line output and <=64-character limit.
-5. Run one short real-provider session through the Proxy. Verify model request records and tool-call JSONL events in the Proxy trace directory, including read, write, test, and Git operations.
-6. Interrupt the process deliberately, restart it with homemade-agent --continue, input only keep going, and verify that the same session resumes without losing the original prompt, tool results, session identity or deadline.
-7. Run a separate one-hour rehearsal with no technical human messages after the first prompt. The only permitted continuation input is keep going. Inspect the final Git history, test results, Proxy trace completeness, resource usage and state recovery independently.
-8. Do not proceed to the competition entry until all critical gates pass and the current official rules remain compatible.
+1. Install the latest official Goal Cup Proxy and set up the bundled \`homemade\` harness.
+2. Install ASEE from a Git clone so the version command reports its exact source commit. Set the provider key/model in the shell used to run Goal Cup.
+3. Use a temporary empty workspace and run \`goalcup start --practice\`. Verify one model request and tool call are recorded by the official proxy, and \`goalcup status\` shows requests and JSONL session files.
+4. Exercise list/read/write/test/finish tools. Confirm the workspace contains only intended product artifacts and no credential or trace material.
+5. Terminate the agent process during a run, then use \`goalcup continue\`; provide only \`keep going\`. Verify the original prompt, previous tool results, session id, trace file and remaining deadline are preserved.
+6. Repeat practice sessions until the agent works without permission prompts, without technical human intervention, and with no unexplained recorder gaps.
+7. Run a separate competition-style dry run with a new empty public test repository and repository-scoped token. Confirm Git initialization, credential-helper configuration, frequent pushes to \`main\`, no \`.env.local\` exposure and final remote read-back.
+8. Run the final isolated rehearsal in a disposable VM/container with the same runtime, proxy, model/provider and account budget intended for competition. Review Git history, test outputs, provider spend and official Proxy trace completeness independently.
+9. Re-read the rules and verify current setup/continue commands immediately before competition start. Do not start the real 168-hour clock until all critical gates pass.
 
-## Known limitations
+## 9. Known limitations
 
-- This adapter is not an OS/container sandbox. Tool allowlists and a reduced subprocess environment are defense-in-depth only; a process launched by an allowed interpreter can still act with the host user's OS permissions.
-- The current code does not prove provider-side spending caps. Model token usage is recorded when supplied; participant account limits must be set independently.
-- The adapter does not automatically deploy a product or invoke a production host.
-- A unit test using a fake provider is a contract test, not a Goal Cup practice run.
-- A green GitHub Actions run proves source checks only, not competition eligibility, proxy recording, one-week reliability or hands-off product quality.
+- This custom loop has not yet completed an official Goal Cup practice run. Unit tests and GitHub Actions test code behavior, not actual Goal Cup Proxy capture.
+- The command allowlist and workspace path gates are defense-in-depth. An allowed interpreter can still execute code with the current OS user's privileges. ASEE is not a sandbox.
+- The first implementation has no provider-side cost cap; this must be configured at the provider account level.
+- Long-duration resilience, model/provider outages, disk pressure and host reboot recovery remain to be demonstrated.
+- A trace file written by ASEE is not, by itself, proof that Goal Cup captured every model request. Only official Proxy status and its sealed/verifiable record provide that evidence.
 
-The adapter is preparation infrastructure. Entry readiness remains blocked until the official Proxy practice, sandbox, cost and recovery evidence exists.
+**Final qualification verdict: PREPARATION-ONLY, NOT ENTRY-READY.** Do not describe ASEE as a proven one-week autonomous coding agent until an official Proxy practice record, crash recovery, sandboxed hands-off rehearsal and long-duration evidence have passed.
