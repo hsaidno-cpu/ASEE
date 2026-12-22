@@ -315,5 +315,57 @@ class GoalCupContextTests(unittest.TestCase):
                 _provider_opener(require_proxy=True)
 
 
+
+class GoalCupRecoveryTests(unittest.TestCase):
+    def test_interrupted_tool_call_gets_unknown_outcome_without_replay(self):
+        from asee.goal_cup import reconcile_interrupted_tool_calls
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "product"
+            workspace.mkdir()
+            store = SessionStore(root / "sessions")
+            session = store.create(workspace, None, "Build a product", 600)
+            session["messages"].append({
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "call-write", "type": "function", "function": {"name": "write_file", "arguments": "{\"path\":\"src/app.py\",\"content\":\"print(1)\"}"}},
+                    {"id": "call-push", "type": "function", "function": {"name": "run_command", "arguments": "{\"argv\":[\"git\",\"push\",\"-u\",\"origin\",\"main\"]}"}},
+                ],
+            })
+            session["messages"].append({
+                "role": "tool",
+                "tool_call_id": "call-write",
+                "name": "write_file",
+                "content": "{\"written\":true}",
+            })
+            store.save(session)
+            trace = TraceWriter(root / "traces", session["session_id"])
+            interrupted = reconcile_interrupted_tool_calls(session, trace, store)
+            self.assertEqual(interrupted, ["call-push"])
+            self.assertEqual(session["messages"][-1]["tool_call_id"], "call-push")
+            result = json.loads(session["messages"][-1]["content"])
+            self.assertEqual(result["outcome"], "unknown")
+            self.assertIn("Do not replay it blindly", result["error"])
+            self.assertEqual(trace.path.read_text(encoding="utf-8").splitlines()[-1] and json.loads(trace.path.read_text(encoding="utf-8").splitlines()[-1])["type"], "tool_call_interrupted")
+            loaded = store.load_latest(workspace)
+            self.assertEqual(loaded["messages"][-1]["tool_call_id"], "call-push")
+            self.assertEqual(loaded["recovery_events"][-1]["call_id"], "call-push")
+
+    def test_complete_tool_calls_are_not_reconciled(self):
+        from asee.goal_cup import reconcile_interrupted_tool_calls
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "product"
+            workspace.mkdir()
+            store = SessionStore(root / "sessions")
+            session = store.create(workspace, None, "Build a product", 600)
+            session["messages"].extend([
+                {"role": "assistant", "tool_calls": [{"id": "call-one", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call-one", "name": "list_files", "content": "{\"files\":[]}"},
+            ])
+            trace = TraceWriter(root / "traces", session["session_id"])
+            self.assertEqual(reconcile_interrupted_tool_calls(session, trace, store), [])
+            self.assertEqual(trace.path.read_text(encoding="utf-8"), "")
+
 if __name__ == "__main__":
     unittest.main()
