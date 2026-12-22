@@ -24,7 +24,7 @@ The executable Python package, local demo workspace, unit tests, and independent
 ## Quick start
 
     python -m venv .venv
-    python -m pip install --no-deps -e .
+    python -m pip install -e .
     asee init ./my-workspace --title "Example product" --goal "Build a small service with a health endpoint"
     asee plan ./my-workspace
     asee run ./my-workspace
