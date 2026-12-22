@@ -390,7 +390,8 @@ def _provider_opener(require_proxy: bool) -> urllib.request.OpenerDirector:
     http_proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
     if http_proxy:
         proxies["http"] = http_proxy
-    context = ssl.create_default_context()
+    ca_file = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    context = ssl.create_default_context(cafile=ca_file if ca_file and Path(ca_file).is_file() else None)
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=context))
 
 
@@ -519,8 +520,9 @@ def validate_command(argv: list[str]) -> tuple[str, str]:
         raise GoalCupError("argv must be a non-empty array with at most 128 arguments")
     if any(not isinstance(arg, str) or not arg or "\x00" in arg or len(arg) > 8000 for arg in argv):
         raise GoalCupError("Every argv item must be non-empty text without NUL and at most 8000 characters")
-    executable = Path(argv[0]).name.casefold()
-    if argv[0] != executable and argv[0] != executable + ".exe":
+    raw_executable = Path(argv[0]).name.casefold()
+    executable = raw_executable[:-4] if raw_executable.endswith(".exe") else raw_executable
+    if argv[0] != raw_executable and argv[0] != raw_executable + ".exe":
         raise GoalCupError("Executable must be an allowlisted command name, not an absolute or relative path")
     if executable not in ALLOWED_EXECUTABLES:
         raise GoalCupError(f"Executable is not allowlisted: {executable}")
@@ -532,13 +534,22 @@ def validate_command(argv: list[str]) -> tuple[str, str]:
         if subcommand not in ALLOWED_GIT_SUBCOMMANDS:
             raise GoalCupError(f"Git subcommand is not allowlisted: {subcommand}")
         lowered = [arg.casefold() for arg in argv[2:]]
-        if any(arg in {"-c", "--config-env", "--git-dir", "--work-tree", "--force", "-f", "--delete", "--mirror", "--all", "--tags"} for arg in lowered):
+        if any(
+            arg in {"-c", "--config-env", "--git-dir", "--work-tree", "--force", "-f", "--delete", "--mirror", "--all", "--tags", "--amend", "-D", "-d"}
+            or arg.startswith("--force")
+            for arg in lowered
+        ):
             raise GoalCupError("Git command contains a prohibited override or destructive flag")
         if subcommand == "push":
-            if lowered and lowered[0] not in {"origin", "main", "head:main"}:
-                raise GoalCupError("Only non-force pushes to the configured origin/main are allowed")
-            if "origin" in lowered and any(item.startswith("http://") or item.startswith("https://") for item in lowered):
+            if "origin" not in lowered:
+                raise GoalCupError("Push must explicitly target the configured origin remote")
+            targets = [arg.casefold() for arg in argv[2:] if not arg.startswith("-") and arg.casefold() != "origin"]
+            if any(target not in {"main", "head:main"} for target in targets):
+                raise GoalCupError("Only non-force pushes to origin/main are allowed")
+            if any(item.startswith("http://") or item.startswith("https://") for item in lowered):
                 raise GoalCupError("Changing the configured Git remote is not allowed")
+        if subcommand == "remote" and any(arg.casefold() in {"add", "remove", "rm", "set-url", "rename"} for arg in argv[2:]):
+            raise GoalCupError("Changing the configured Git remote is not allowed")
         if subcommand == "add" and any(is_sensitive_path(Path(arg)) for arg in argv[2:] if not arg.startswith("-")):
             raise GoalCupError("Git add of a sensitive path is not allowed")
         if any(arg == "-C" or arg.startswith("--git-dir") or arg.startswith("--work-tree") for arg in argv[2:]):
@@ -628,7 +639,7 @@ def execute_tool(name: str, arguments: dict[str, Any], workspace: Path, local: d
         if type(timeout) is not int or not 1 <= timeout <= MAX_COMMAND_TIMEOUT:
             raise GoalCupError("timeout_seconds must be an integer from 1 to 600")
         result = run_workspace_command(workspace, argv, timeout, local)
-        if _is_test_command(argv):
+        if _is_test_command(argv) and result.get("exit_code") == 0 and not result.get("timed_out"):
             session["tests_run"] = int(session.get("tests_run", 0)) + 1
         return result
     if name == "finish_run":
@@ -658,8 +669,20 @@ def _tool_arguments(raw: str) -> dict[str, Any]:
 def _messages_for_request(messages: list[dict[str, Any]], max_messages: int = 80) -> list[dict[str, Any]]:
     if len(messages) <= max_messages:
         return messages
-    # Keep the root instruction and original prompt, plus the most recent turns.
-    return [messages[0], messages[1], *messages[-(max_messages - 2):]]
+    # Preserve the root instruction and original prompt. Start the rolling suffix
+    # at a human/internal user message so it never begins with an orphan tool reply.
+    start = max(2, len(messages) - (max_messages - 2))
+    while start < len(messages) - 1:
+        candidate = messages[start]
+        if candidate.get("role") == "user":
+            break
+        if candidate.get("role") == "assistant" and not candidate.get("tool_calls"):
+            break
+        start += 1
+    suffix = messages[start:]
+    if len(suffix) > max_messages - 2:
+        suffix = suffix[-(max_messages - 2):]
+    return [messages[0], messages[1], *suffix]
 
 
 def run_agent(session: dict[str, Any], workspace: Path, local: dict[str, str], trace: TraceWriter, store: SessionStore) -> dict[str, Any]:
@@ -818,7 +841,7 @@ def read_continue_input() -> str:
         value = input("Continue> ").strip()
     else:
         value = sys.stdin.read().strip()
-    if value.casefold() != "keep going":
+    if value != "keep going":
         raise GoalCupError("After the first prompt, the only accepted human input is exactly: keep going")
     return "keep going"
 
@@ -850,15 +873,26 @@ def run_cli(args: argparse.Namespace) -> int:
         if not repo_value:
             raise GoalCupError("GOALCUP_REPO_URL is required and must identify the new empty public repository")
         repo_url = validate_repo_url(repo_value)
+        if not setting("GH_TOKEN", local):
+            raise GoalCupError("GH_TOKEN is required for the new submission repository")
+        api_key = setting("ASEE_API_KEY", local)
+        base_url = setting("ASEE_API_BASE_URL", local, "https://api.openai.com/v1")
+        model_name = setting("ASEE_MODEL", local, "gpt-4.1-mini")
+        # Fail preflight before creating .git or changing the fresh workspace.
+        OpenAIChatClient(api_key or "", base_url or "", model_name or "", require_proxy=True)
+        secret_values = tuple(value for key, value in local.items() if key in {"ASEE_API_KEY", "GH_TOKEN"}) + tuple(
+            value for name in ("ASEE_API_KEY", "GH_TOKEN") if (value := os.environ.get(name))
+        )
+        preflight_trace = TraceWriter(Path(trace_dir), "preflight", secrets=secret_values)
         validate_fresh_workspace(workspace)
         initialize_submission_repository(workspace, repo_url, local)
         duration = int(os.environ.get("ASEE_RUN_DURATION_SECONDS", str(MAX_RUN_SECONDS)))
         if duration < 60 or duration > MAX_RUN_SECONDS:
             raise GoalCupError(f"ASEE_RUN_DURATION_SECONDS must be between 60 and {MAX_RUN_SECONDS}")
         session = store.create(workspace, repo_url, prompt, duration)
-        secret_values = tuple(value for key, value in local.items() if key in {"ASEE_API_KEY", "GH_TOKEN"})
         trace = TraceWriter(Path(trace_dir), session["session_id"], secrets=secret_values)
         trace.append("session_started", repository_url=repo_url, workspace=str(workspace), duration_seconds=duration, prompt_characters=len(prompt))
+        preflight_trace.append("preflight_passed", repository_url=repo_url, workspace=str(workspace))
     result = run_agent(session, workspace, local, trace, store)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] in {"completed", "paused", "paused_deadline", "paused_call_limit", "paused_tool_limit"} else 2
