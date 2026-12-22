@@ -12,7 +12,7 @@ Tools exposed to the model are deliberately small:
 
 - list_files, read_file, and write_file operate only on workspace-relative product files.
 - run_command accepts argv arrays, never a shell command string, and applies an executable/subcommand allowlist, a timeout, a clean environment, and bounded output.
-- finish_run terminates only after a test command has been observed for a completed status.
+- finish_run terminates only after a successful test command has been observed. A completed status additionally requires non-empty root GOALCUP.md, MIT LICENSE, clean `main` worktree, and local HEAD equal to remote `origin/main`.
 
 The agent can commit and push ordinary updates to the configured origin/main; force pushes, remote mutation, Git hook execution, and ambient credentials are blocked by the adapter policy. Product command subprocesses do not receive ASEE_API_KEY or GH_TOKEN. Git authentication is injected only into Git subprocess configuration for GitHub HTTPS operations.
 
@@ -20,7 +20,7 @@ The agent can commit and push ordinary updates to the configured origin/main; fo
 
 Each model request/response is written as one JSONL model_call event, and each model tool invocation/result is written as one JSONL tool_call event in GOALCUP_TRACE_DIR. The records include event time, session/agent identity, call IDs, request or tool arguments, result, timing, provider/model, and token usage when provided. Known key values and common token forms are redacted.
 
-The local session file is stored outside the submission workspace. It records the original prompt, full conversation, counters, run start time and status, and is atomically replaced after each message/tool result. homemade-agent --continue reloads the latest session, accepts only keep going, appends it to the conversation and resumes against the original 168-hour deadline.
+The local session file is stored outside the submission workspace. The `.env.local` file is moved into a private session secrets directory (mode 0700/0600 where supported) before the first model call; the product subprocess environment does not receive provider or Git tokens. The session file records the original prompt, full conversation, counters, run start time and status, and is atomically replaced after each message/tool result. homemade-agent --continue reloads the latest session, accepts only keep going, appends it to the conversation and resumes against the original 168-hour deadline.
 
 The provider client constructs an explicit HTTPS proxy handler from HTTPS_PROXY and loads trust roots from SSL_CERT_FILE or REQUESTS_CA_BUNDLE. Goal Cup mode fails closed when the proxy is not configured or trace directory is unavailable. The adapter must not be configured to bypass the official recorder.
 
