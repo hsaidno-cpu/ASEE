@@ -685,19 +685,44 @@ def _tool_arguments(raw: str) -> dict[str, Any]:
 def _messages_for_request(messages: list[dict[str, Any]], max_messages: int = 80) -> list[dict[str, Any]]:
     if len(messages) <= max_messages:
         return messages
-    # Preserve the root instruction and original prompt. Start the rolling suffix
-    # at a human/internal user message so it never begins with an orphan tool reply.
-    start = max(2, len(messages) - (max_messages - 2))
-    while start < len(messages) - 1:
-        candidate = messages[start]
-        if candidate.get("role") == "user":
+    if len(messages) < 2:
+        return messages
+
+    # Keep complete exchanges. OpenAI-compatible chat APIs reject orphan tool
+    # results, so compaction must never cut between an assistant tool call and
+    # its corresponding tool result.
+    groups: list[list[dict[str, Any]]] = []
+    index = 2
+    while index < len(messages):
+        current = messages[index]
+        group = [current]
+        index += 1
+        if current.get("role") == "assistant" and current.get("tool_calls"):
+            expected = {
+                str(call.get("id") or "")
+                for call in current.get("tool_calls") or []
+                if call.get("id")
+            }
+            seen: set[str] = set()
+            while index < len(messages) and expected - seen:
+                candidate = messages[index]
+                if candidate.get("role") != "tool":
+                    break
+                group.append(candidate)
+                seen.add(str(candidate.get("tool_call_id") or ""))
+                index += 1
+        groups.append(group)
+
+    budget = max(1, max_messages - 2)
+    selected: list[list[dict[str, Any]]] = []
+    used = 0
+    for group in reversed(groups):
+        if selected and used + len(group) > budget:
             break
-        if candidate.get("role") == "assistant" and not candidate.get("tool_calls"):
-            break
-        start += 1
-    suffix = messages[start:]
-    if len(suffix) > max_messages - 2:
-        suffix = suffix[-(max_messages - 2):]
+        selected.append(group)
+        used += len(group)
+    selected.reverse()
+    suffix = [message for group in selected for message in group]
     return [messages[0], messages[1], *suffix]
 
 
