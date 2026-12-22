@@ -308,6 +308,32 @@ class GoalCupContextTests(unittest.TestCase):
         self.assertEqual(shortened[0]["content"], "root")
         self.assertEqual(shortened[1]["content"], "goal")
 
+
+    def test_context_compaction_keeps_tool_call_and_its_result_together(self):
+        messages = [
+            {"role": "system", "content": "root"},
+            {"role": "user", "content": "goal"},
+        ]
+        for index in range(55):
+            call_id = f"call-{index}"
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "list_files", "arguments": "{}"}}],
+            })
+            messages.append({"role": "tool", "tool_call_id": call_id, "name": "list_files", "content": "{\"files\":[]}"})
+        compacted = _messages_for_request(messages, max_messages=20)
+        self.assertLessEqual(len(compacted), 20)
+        self.assertEqual(compacted[0]["content"], "root")
+        self.assertEqual(compacted[1]["content"], "goal")
+        pending = set()
+        for item in compacted[2:]:
+            if item.get("role") == "assistant":
+                pending.update(call["id"] for call in item.get("tool_calls", []))
+            elif item.get("role") == "tool":
+                self.assertIn(item["tool_call_id"], pending)
+                pending.remove(item["tool_call_id"])
+        self.assertEqual(pending, set())
+
     def test_goal_cup_mode_fails_closed_without_https_proxy(self):
         from asee.goal_cup import _provider_opener
         with patch.dict(os.environ, {}, clear=True):
