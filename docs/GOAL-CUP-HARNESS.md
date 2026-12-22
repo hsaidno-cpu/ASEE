@@ -123,6 +123,8 @@ They are safety backstops, not billing guarantees. Set a provider-side spend/usa
 | Cost controls | Provider-side spend cap and local runtime ceilings | Not verified |
 | 168-hour reliability | Hands-off long run, interruptions and recovery, final remote branch evidence | Not verified |
 
+The published Edition 01 Rules page is still marked draft and currently refers to `goalcup login` and `goalcup prep`; the current Proxy v1.2.0 participant/homemade guides prescribe `goalcup setup --harness homemade --yes`. The Rules page says it wins when documents conflict, so recheck the final rules or obtain organizer clarification before the official start. The current Proxy homemade guide is the operational reference for practice.
+
 ## 8. Required practice and acceptance sequence
 
 1. Install the latest official Goal Cup Proxy and set up the bundled \`homemade\` harness.
