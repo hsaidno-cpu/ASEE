@@ -20,6 +20,7 @@ dependencies = []
 
 [project.scripts]
 asee = "asee.cli:main"
+homemade-agent = "asee.goal_cup:main"
 
 [tool.setuptools.packages.find]
 include = ["asee*"]
