@@ -71,8 +71,14 @@ A practice run does not need a GitHub repository or \`GH_TOKEN\`. ASEE builds an
 Use another terminal to inspect Goal Cup's recorder:
 
     goalcup status
+The published [Edition 01 Rules](https://docs.agentcommunity.org/goalcup/rules) are still marked draft and currently say to run `goalcup login` and `goalcup prep`, while the Proxy v1.2.0 [participant guide](https://github.com/agentcommunity/goal-cup-proxy/blob/main/docs/PARTICIPANT-GUIDE.md) and [homemade harness contract](https://github.com/agentcommunity/goal-cup-proxy/blob/main/docs/harnesses/homemade-cli.md) prescribe `goalcup setup --harness homemade --yes` for this custom loop. For practice, follow the current Proxy homemade connector contract; before the official entry, resolve this documentation conflict against the final event rules because the Rules page declares itself authoritative.
+
 
 A healthy practice run must show model requests written in the current part and at least one session/trace file. The custom loop writes one JSONL event per model request and one per tool invocation under the connector-provided \`GOALCUP_TRACE_DIR\`. Each new run gets a new file; a continuation appends to the same run's file.
+The short practice run is only the initial smoke test. Edition 01 rules require a **one-hour test run before the start window** for a participant's own/other harness to prove Proxy recording works. For ASEE, that rehearsal must use the same `homemade-agent` build and provider transport intended for the event, remain hands-off after the first prompt, and be checked against the official Proxy record. A passing unit test or a self-written JSONL file is not this evidence. The minimum read-back is `goalcup status` showing model requests written in the current part and a non-zero `Session files in this part` count, followed by a successful sealed/uploaded practice record.
+
+As checked on 22 December 2026, the latest public Proxy release is `v1.2.0`; its [homemade harness contract](https://github.com/agentcommunity/goal-cup-proxy/blob/main/docs/harnesses/homemade-cli.md) marks the connector as recorded on the standard path but always not verified until a particular user loop is proven. Recheck the latest release and rules before the actual start.
+
 
 ### Competition run
 
