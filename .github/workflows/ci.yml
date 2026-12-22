@@ -41,5 +41,5 @@ jobs:
       - name: Verify Goal Cup harness identity
         run: |
           version="$(homemade-agent --version)"
-          test "\${#version}" -le 64
+          test "${#version}" -le 64
           echo "$version"
