@@ -322,7 +322,25 @@ def validate_fresh_workspace(workspace: Path) -> None:
             continue
         unexpected.append(item.name)
     if unexpected:
-        raise GoalCupError("Submission workspace is not empty; unexpected entries: " + ", ".join(sorted(unexpected)[:20]))NaN
+        raise GoalCupError("Submission workspace is not empty; unexpected entries: " + ", ".join(sorted(unexpected)[:20]))
+
+
+def validate_submission_secret_ignore(workspace: Path) -> None:
+    """Require the Goal Cup credential file to be ignored before product work begins."""
+    ignore_file = workspace / ".gitignore"
+    if ignore_file.is_symlink() or not ignore_file.is_file():
+        raise GoalCupError("Competition workspace requires a regular .gitignore file")
+    lines = {
+        line.strip()
+        for line in ignore_file.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    if ".env*" not in lines:
+        raise GoalCupError("Competition workspace .gitignore must contain the .env* rule before product work begins")
+    env_file = workspace / ".env.local"
+    if env_file.is_symlink() or not env_file.is_file():
+        raise GoalCupError("Competition workspace requires the intact participant-provided .env.local file")
+
 
 
 def _private_runtime_home() -> Path:
