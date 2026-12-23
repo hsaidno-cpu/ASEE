@@ -325,6 +325,24 @@ def validate_fresh_workspace(workspace: Path) -> None:
         raise GoalCupError("Submission workspace is not empty; unexpected entries: " + ", ".join(sorted(unexpected)[:20]))
 
 
+def validate_submission_secret_ignore(workspace: Path) -> None:
+    """Require the Goal Cup credential file to be ignored before product work begins."""
+    ignore_file = workspace / ".gitignore"
+    if ignore_file.is_symlink() or not ignore_file.is_file():
+        raise GoalCupError("Competition workspace requires a regular .gitignore file")
+    lines = {
+        line.strip()
+        for line in ignore_file.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    if ".env*" not in lines:
+        raise GoalCupError("Competition workspace .gitignore must contain the .env* rule before product work begins")
+    env_file = workspace / ".env.local"
+    if env_file.is_symlink() or not env_file.is_file():
+        raise GoalCupError("Competition workspace requires the intact participant-provided .env.local file")
+
+
+
 def _private_runtime_home() -> Path:
     trace_dir = os.environ.get("GOALCUP_TRACE_DIR")
     if not trace_dir:
@@ -685,23 +703,100 @@ def _tool_arguments(raw: str) -> dict[str, Any]:
 def _messages_for_request(messages: list[dict[str, Any]], max_messages: int = 80) -> list[dict[str, Any]]:
     if len(messages) <= max_messages:
         return messages
-    # Preserve the root instruction and original prompt. Start the rolling suffix
-    # at a human/internal user message so it never begins with an orphan tool reply.
-    start = max(2, len(messages) - (max_messages - 2))
-    while start < len(messages) - 1:
-        candidate = messages[start]
-        if candidate.get("role") == "user":
+    if len(messages) < 2:
+        return messages
+
+    # Keep complete exchanges. OpenAI-compatible chat APIs reject orphan tool
+    # results, so compaction must never cut between an assistant tool call and
+    # its corresponding tool result.
+    groups: list[list[dict[str, Any]]] = []
+    index = 2
+    while index < len(messages):
+        current = messages[index]
+        group = [current]
+        index += 1
+        if current.get("role") == "assistant" and current.get("tool_calls"):
+            expected = {
+                str(call.get("id") or "")
+                for call in current.get("tool_calls") or []
+                if call.get("id")
+            }
+            seen: set[str] = set()
+            while index < len(messages) and expected - seen:
+                candidate = messages[index]
+                if candidate.get("role") != "tool":
+                    break
+                group.append(candidate)
+                seen.add(str(candidate.get("tool_call_id") or ""))
+                index += 1
+        groups.append(group)
+
+    budget = max(1, max_messages - 2)
+    selected: list[list[dict[str, Any]]] = []
+    used = 0
+    for group in reversed(groups):
+        if selected and used + len(group) > budget:
             break
-        if candidate.get("role") == "assistant" and not candidate.get("tool_calls"):
-            break
-        start += 1
-    suffix = messages[start:]
-    if len(suffix) > max_messages - 2:
-        suffix = suffix[-(max_messages - 2):]
+        selected.append(group)
+        used += len(group)
+    selected.reverse()
+    suffix = [message for group in selected for message in group]
     return [messages[0], messages[1], *suffix]
 
 
+def reconcile_interrupted_tool_calls(session: dict[str, Any], trace: TraceWriter, store: SessionStore) -> list[str]:
+    """Close tool calls that were left without a durable result by a process stop.
+
+    Never replay the tool automatically: it may already have changed the workspace
+    or pushed a commit before the process died. Give the model an explicit unknown-
+    outcome result so it can inspect state and decide the next safe action.
+    """
+    pending: dict[str, dict[str, Any]] = {}
+    for message in session.get("messages", []):
+        if message.get("role") == "assistant":
+            for tool_call in message.get("tool_calls") or []:
+                call_id = str(tool_call.get("id") or "")
+                if call_id:
+                    pending[call_id] = tool_call
+        elif message.get("role") == "tool":
+            pending.pop(str(message.get("tool_call_id") or ""), None)
+
+    interrupted: list[str] = []
+    for call_id, tool_call in pending.items():
+        function = tool_call.get("function") or {}
+        name = str(function.get("name") or "unknown")
+        message = {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "name": name,
+            "content": json.dumps({
+                "error": "The agent process stopped before this tool result was durably recorded. The tool may or may not have completed. Do not replay it blindly; inspect the current workspace or remote state first, then continue safely.",
+                "outcome": "unknown",
+                "recovery": "interrupted_tool_call",
+            }, ensure_ascii=False),
+        }
+        session["messages"].append(message)
+        session.setdefault("recovery_events", []).append({
+            "event_type": "tool_call_interrupted",
+            "call_id": call_id,
+            "tool_name": name,
+            "recorded_at": utc_now(),
+        })
+        trace.append(
+            "tool_call_interrupted",
+            call_id=call_id,
+            tool_name=name,
+            status="interrupted_unknown_outcome",
+            note="Not replayed automatically; model must inspect current state.",
+        )
+        interrupted.append(call_id)
+    if interrupted:
+        store.save(session)
+    return interrupted
+
+
 def run_agent(session: dict[str, Any], workspace: Path, local: dict[str, str], trace: TraceWriter, store: SessionStore) -> dict[str, Any]:
+    reconcile_interrupted_tool_calls(session, trace, store)
     api_key = setting("ASEE_API_KEY")
     base_url = setting("ASEE_API_BASE_URL", "https://api.openai.com/v1")
     model_name = setting("ASEE_MODEL", "gpt-4.1-mini")
@@ -905,9 +1000,7 @@ def run_cli(args: argparse.Namespace) -> int:
             validate_prompt_length(first_message, submission_url)
             practice_mode = submission_url is None
             if not practice_mode:
-                token_file = workspace / ".env.local"
-                if token_file.is_symlink() or not token_file.is_file():
-                    raise GoalCupError("Competition run requires the intact .env.local credential file supplied by the participant; ASEE will not read or alter it")
+                validate_submission_secret_ignore(workspace)
             api_key = setting("ASEE_API_KEY")
             base_url = setting("ASEE_API_BASE_URL", "https://api.openai.com/v1")
             model_name = setting("ASEE_MODEL", "gpt-4.1-mini")

@@ -24,7 +24,7 @@ The executable Python package, local demo workspace, unit tests, and independent
 ## Quick start
 
     python -m venv .venv
-    python -m pip install --no-deps -e .
+    python -m pip install -e .
     asee init ./my-workspace --title "Example product" --goal "Build a small service with a health endpoint"
     asee plan ./my-workspace
     asee run ./my-workspace
@@ -33,17 +33,76 @@ The executable Python package, local demo workspace, unit tests, and independent
 
 Every acceptance criterion must map to concrete output references in acceptance_evidence_map. Without the complete mapping, ASEE remains UNVERIFIED. Without a provider, ASEE may return VERIFICATION_ONLY if the existing product passes its protected checks and the ledger is valid.
 
-## Goal Cup custom harness
+## Goal Cup homemade-agent harness
 
-The installed entry point is homemade-agent. Its first run expects a fresh workspace and an already-created empty public GitHub repository. Set GOALCUP_REPO_URL, GH_TOKEN, ASEE_API_KEY, ASEE_API_BASE_URL, ASEE_MODEL, HTTPS_PROXY, and GOALCUP_TRACE_DIR before start. Secrets may be supplied through environment variables or an untracked workspace .env.local; the harness relocates .env.local into a private session-only directory outside the product workspace before the first model turn, and does not pass provider or Git credentials into product subprocesses.
+ASEE implements its own root-agent loop and installs it as \`homemade-agent\`. Goal Cup Proxy already bundles the \`homemade\` connector; do not add a second connector or wrap Claude Code/Codex. This code is the agent itself.
 
-The initial prompt is limited to 4,000 characters. In an interactive terminal, paste the whole prompt and end it with a line containing <<<END_PROMPT>>>. A continuation invocation is homemade-agent --continue and accepts only keep going. The session is persisted outside the product repository. The agent is one root agent and does not spawn other coding agents. It may report completion only after a successful test command, a non-empty root GOALCUP.md, a root MIT LICENSE, a clean main worktree, and exact equality between local HEAD and origin/main.
+### Prepare ASEE before a run
 
-Before starting, the harness verifies that the GitHub submission repository is public, enabled, and has no remote refs. The harness writes one JSONL event per model call and per tool call to GOALCUP_TRACE_DIR, in addition to retaining the ASEE session state. The model client uses the configured HTTPS proxy and honours the proxy CA settings (SSL_CERT_FILE or REQUESTS_CA_BUNDLE). Tool execution is argv-based, allowlisted, bounded, and does not inherit API or Git credentials. Git pushes are restricted to non-force updates of origin/main.
+Clone the public source and install the editable package so \`homemade-agent --version\` can report the source commit:
 
-**Qualification status: PREPARATION-ONLY, NOT ENTRY-READY.** Unit/contract tests and GitHub CI do not equal a recorded official Proxy practice run. The current command runner is not an OS/container sandbox. Before a competition run, qualify in a disposable least-privilege VM/container with network egress policy, confirm the official Proxy trace read-back, rehearse --continue, validate cost controls, and recheck the then-current official rules. Do not point the harness at the existing ASEE repository as the product submission.
+    git clone https://github.com/hsaidno-cpu/ASEE.git
+    cd ASEE
+    python -m venv .venv
+    # macOS/Linux:
+    source .venv/bin/activate
+    python -m pip install -e .
+    homemade-agent --version
 
-See docs/GOAL-CUP-HARNESS.md.
+Set the provider credentials in the same terminal that will run \`goalcup\`:
+
+    export ASEE_API_KEY="<provider key>"
+    export ASEE_API_BASE_URL="https://api.openai.com/v1"
+    export ASEE_MODEL="<supported tool-calling model>"
+
+The provider must support OpenAI-compatible chat completions with function/tool calling. Do not put the provider key in the product workspace or in \`.env.local\`. Goal Cup supplies \`HTTPS_PROXY\`, CA trust variables and \`GOALCUP_TRACE_DIR\` when it starts the harness. ASEE refuses to make a model call when the recording proxy is absent.
+
+### Practice run
+
+Install the official Goal Cup Proxy release, then select the bundled homemade harness:
+
+    goalcup setup --harness homemade --yes
+    mkdir -p /tmp/asee-practice
+    cd /tmp/asee-practice
+    goalcup start --practice
+
+A practice run does not need a GitHub repository or \`GH_TOKEN\`. ASEE builds and tests only in the temporary practice workspace; it does not initialize a remote or push. Paste the complete objective as one multiline message. Later human messages must be exactly \`keep going\`.
+
+Use another terminal to inspect Goal Cup's recorder:
+
+    goalcup status
+The published [Edition 01 Rules](https://docs.agentcommunity.org/goalcup/rules) are still marked draft and currently say to run `goalcup login` and `goalcup prep`, while the Proxy v1.2.0 [participant guide](https://github.com/agentcommunity/goal-cup-proxy/blob/main/docs/PARTICIPANT-GUIDE.md) and [homemade harness contract](https://github.com/agentcommunity/goal-cup-proxy/blob/main/docs/harnesses/homemade-cli.md) prescribe `goalcup setup --harness homemade --yes` for this custom loop. For practice, follow the current Proxy homemade connector contract; before the official entry, resolve this documentation conflict against the final event rules because the Rules page declares itself authoritative.
+
+
+A healthy practice run must show model requests written in the current part and at least one session/trace file. The custom loop writes one JSONL event per model request and one per tool invocation under the connector-provided \`GOALCUP_TRACE_DIR\`. Each new run gets a new file; a continuation appends to the same run's file.
+The short practice run is only the initial smoke test. Edition 01 rules require a **one-hour test run before the start window** for a participant's own/other harness to prove Proxy recording works. For ASEE, that rehearsal must use the same `homemade-agent` build and provider transport intended for the event, remain hands-off after the first prompt, and be checked against the official Proxy record. A passing unit test or a self-written JSONL file is not this evidence. The minimum read-back is `goalcup status` showing model requests written in the current part and a non-zero `Session files in this part` count, followed by a successful sealed/uploaded practice record.
+
+As checked on 22 December 2026, the latest public Proxy release is `v1.2.0`; its [homemade harness contract](https://github.com/agentcommunity/goal-cup-proxy/blob/main/docs/harnesses/homemade-cli.md) marks the connector as recorded on the standard path but always not verified until a particular user loop is proven. Recheck the latest release and rules before the actual start.
+
+
+### Competition run
+
+A competition submission is not the existing ASEE repository. Create a new empty public GitHub repository before the event start. Do not add a README, license or \`.gitignore\` on GitHub. Create the repository-scoped fine-grained token required by the current official guide and place only the required \`GH_TOKEN=...\` line in the fresh workspace's \`.env.local\`; make sure \`.gitignore\` contains \`.env*\`. The agent must never read, print, move, overwrite or commit \`.env.local\`.
+
+Start from a new workspace and let Goal Cup Proxy compose the first message. It includes the **push block** with the repository, Git initialization, identity, credential helper and push instructions, followed by a blank line and the actual product prompt. ASEE extracts the repository identity from that initial message but does not preconfigure Git itself. The agent must execute the provided push block through its own tools. Only pushes to \`main\` are judged.
+
+The direct product prompt is limited to 4,000 characters, excluding the Goal Cup push block. After the first message, no human may provide product instructions, code, approvals or hints. The only allowed continuation is \`keep going\`. Goal Cup starts the 168-hour clock on the server's start event and controls the hard stop.
+
+### Harness and verification boundaries
+
+- \`homemade-agent --version\` prints the engine version, source commit short SHA and public source URL in one line, within the 64-character limit.
+- The first prompt is accepted as one bracketed multiline paste via \`prompt_toolkit\`; no private prompt terminator is required.
+- \`homemade-agent --continue\` loads the same conversation. It also recognizes \`keep going\` as the first message when Goal Cup restarts the program without \`--continue\` after a short failed resume.
+- The same-session state is stored under the isolated homemade connector home, outside the product workspace. The trace uses JSONL files under Goal Cup's native-recorded trace directory.
+- Model calls use the HTTPS recorder proxy and supplied CA trust. ASEE never changes the provider base URL to bypass the recorder.
+- Product tools are argv-based, bounded and allowlisted. Git bootstrap follows the official push block; force-push, remote mutation and force-add are rejected.
+- The application-level tool policy is **not an OS sandbox**. An allowed Python/Node process still runs with the user's OS permissions. Do not use the competition harness on a normal workstation containing unrelated credentials. A disposable least-privilege VM/container, host filesystem isolation, network policy and process/resource limits remain required.
+- The local call ceilings are safety backstops, not provider billing limits. Set provider-side spend/usage limits before a real run.
+- The official Proxy practice run and its trace read-back, crash/continue rehearsal, sandbox review and long-duration rehearsal are not proven by unit tests or GitHub Actions.
+
+**Qualification status: PREPARATION-ONLY, NOT ENTRY-READY.** The adapter implementation and source tests are in this PR. A real Goal Cup Proxy practice run from the participant's machine remains the required next qualification gate. Do not claim a 168-hour autonomous run until it has actually occurred and its official record is inspectable.
+
+See [Goal Cup harness qualification gates](docs/GOAL-CUP-HARNESS.md).
 
 ## Optional engineering provider
 

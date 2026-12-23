@@ -165,6 +165,34 @@ class GoalCupPromptTests(unittest.TestCase):
 
 
 class GoalCupWorkspaceTests(unittest.TestCase):
+    def test_competition_workspace_requires_exact_env_ignore_rule(self):
+        from asee.goal_cup import validate_submission_secret_ignore
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            (workspace / ".env.local").write_text("GH_TOKEN=not-read-by-agent\n", encoding="utf-8")
+            (workspace / ".gitignore").write_text(".env.local\n", encoding="utf-8")
+            with self.assertRaises(GoalCupError):
+                validate_submission_secret_ignore(workspace)
+            (workspace / ".gitignore").write_text(".env*\n", encoding="utf-8")
+            validate_submission_secret_ignore(workspace)
+            self.assertTrue((workspace / ".env.local").is_file())
+
+    def test_competition_workspace_rejects_symlinked_env_or_gitignore(self):
+        from asee.goal_cup import validate_submission_secret_ignore
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / ".gitignore").write_text(".env*\n", encoding="utf-8")
+            secret = root / "secret.env"
+            secret.write_text("GH_TOKEN=secret\n", encoding="utf-8")
+            try:
+                (workspace / ".env.local").symlink_to(secret)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlink creation unavailable on this platform")
+            with self.assertRaises(GoalCupError):
+                validate_submission_secret_ignore(workspace)
+
     def test_fresh_empty_workspace_accepts_goal_cup_environment_files_without_reading_them(self):
         with tempfile.TemporaryDirectory() as temp:
             workspace = Path(temp)
@@ -308,12 +336,90 @@ class GoalCupContextTests(unittest.TestCase):
         self.assertEqual(shortened[0]["content"], "root")
         self.assertEqual(shortened[1]["content"], "goal")
 
+
+    def test_context_compaction_keeps_tool_call_and_its_result_together(self):
+        messages = [
+            {"role": "system", "content": "root"},
+            {"role": "user", "content": "goal"},
+        ]
+        for index in range(55):
+            call_id = f"call-{index}"
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "list_files", "arguments": "{}"}}],
+            })
+            messages.append({"role": "tool", "tool_call_id": call_id, "name": "list_files", "content": "{\"files\":[]}"})
+        compacted = _messages_for_request(messages, max_messages=20)
+        self.assertLessEqual(len(compacted), 20)
+        self.assertEqual(compacted[0]["content"], "root")
+        self.assertEqual(compacted[1]["content"], "goal")
+        pending = set()
+        for item in compacted[2:]:
+            if item.get("role") == "assistant":
+                pending.update(call["id"] for call in item.get("tool_calls", []))
+            elif item.get("role") == "tool":
+                self.assertIn(item["tool_call_id"], pending)
+                pending.remove(item["tool_call_id"])
+        self.assertEqual(pending, set())
+
     def test_goal_cup_mode_fails_closed_without_https_proxy(self):
         from asee.goal_cup import _provider_opener
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(GoalCupError):
                 _provider_opener(require_proxy=True)
 
+
+
+class GoalCupRecoveryTests(unittest.TestCase):
+    def test_interrupted_tool_call_gets_unknown_outcome_without_replay(self):
+        from asee.goal_cup import reconcile_interrupted_tool_calls
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "product"
+            workspace.mkdir()
+            store = SessionStore(root / "sessions")
+            session = store.create(workspace, None, "Build a product", 600)
+            session["messages"].append({
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "call-write", "type": "function", "function": {"name": "write_file", "arguments": "{\"path\":\"src/app.py\",\"content\":\"print(1)\"}"}},
+                    {"id": "call-push", "type": "function", "function": {"name": "run_command", "arguments": "{\"argv\":[\"git\",\"push\",\"-u\",\"origin\",\"main\"]}"}},
+                ],
+            })
+            session["messages"].append({
+                "role": "tool",
+                "tool_call_id": "call-write",
+                "name": "write_file",
+                "content": "{\"written\":true}",
+            })
+            store.save(session)
+            trace = TraceWriter(root / "traces", session["session_id"])
+            interrupted = reconcile_interrupted_tool_calls(session, trace, store)
+            self.assertEqual(interrupted, ["call-push"])
+            self.assertEqual(session["messages"][-1]["tool_call_id"], "call-push")
+            result = json.loads(session["messages"][-1]["content"])
+            self.assertEqual(result["outcome"], "unknown")
+            self.assertIn("Do not replay it blindly", result["error"])
+            self.assertEqual(trace.path.read_text(encoding="utf-8").splitlines()[-1] and json.loads(trace.path.read_text(encoding="utf-8").splitlines()[-1])["type"], "tool_call_interrupted")
+            loaded = store.load_latest(workspace)
+            self.assertEqual(loaded["messages"][-1]["tool_call_id"], "call-push")
+            self.assertEqual(loaded["recovery_events"][-1]["call_id"], "call-push")
+
+    def test_complete_tool_calls_are_not_reconciled(self):
+        from asee.goal_cup import reconcile_interrupted_tool_calls
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "product"
+            workspace.mkdir()
+            store = SessionStore(root / "sessions")
+            session = store.create(workspace, None, "Build a product", 600)
+            session["messages"].extend([
+                {"role": "assistant", "tool_calls": [{"id": "call-one", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call-one", "name": "list_files", "content": "{\"files\":[]}"},
+            ])
+            trace = TraceWriter(root / "traces", session["session_id"])
+            self.assertEqual(reconcile_interrupted_tool_calls(session, trace, store), [])
+            self.assertEqual(trace.path.read_text(encoding="utf-8"), "")
 
 if __name__ == "__main__":
     unittest.main()
